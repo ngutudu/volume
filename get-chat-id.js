@@ -1,6 +1,6 @@
 const TelegramBot = require('node-telegram-bot-api');
 
-const token = '8499270460:AAHUeuhVjLf3yg1lr8EWBMTGDspgUZB9uLE';
+const token = '8289496652:AAEGKPF8qUlLZjXEYiDfP3IcP3GrN4PmqEA';
 const bot = new TelegramBot(token, { polling: true });
 
 console.log('Bot is running! Send any message to your bot on Telegram...');
