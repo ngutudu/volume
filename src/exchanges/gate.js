@@ -1,0 +1,313 @@
+const ccxt = require('ccxt');
+
+class GateTracker {
+  constructor(config) {
+    this.exchange = new ccxt.gate({
+      apiKey: config.apiKey,
+      secret: config.secret,
+      enableRateLimit: true,
+      options: {
+        defaultType: 'spot'
+      }
+    });
+    this.name = 'Gate.io';
+    this.oiCache = new Map(); // Cache for OI to compare with previous values
+  }
+
+  /**
+   * Get M15 volume for a specific token
+   * @param {string} symbol - Trading pair (e.g., 'BTC/USDT')
+   * @returns {Promise<Object>} Volume data with current and previous candles
+   */
+  async getM15Volume(symbol) {
+    try {
+      // Fetch OHLCV data for 15m timeframe (last 2 candles for comparison)
+      const ohlcv = await this.exchange.fetchOHLCV(symbol, '15m', undefined, 2);
+
+      if (!ohlcv || ohlcv.length < 2) {
+        throw new Error(`Insufficient data available for ${symbol}`);
+      }
+
+      // Get candles: [0] = previous, [1] = current
+      const candle1 = ohlcv[0]; // Previous
+      const candle2 = ohlcv[1]; // Current
+
+      // Compare candle 1 vs candle 2
+      const candle1Volume = candle1[5];
+      const candle2Volume = candle2[5];
+      const candle1VolumeUSDT = candle1Volume * candle1[4];
+      const candle2VolumeUSDT = candle2Volume * candle2[4];
+
+      // Calculate volume change percentage (candle 1 vs candle 2)
+      const volumeChange = candle2Volume - candle1Volume;
+      const volumeChangePercent = candle1Volume > 0
+        ? ((candle2Volume - candle1Volume) / candle1Volume) * 100
+        : 0;
+
+      const volumeChangeUSDT = candle2VolumeUSDT - candle1VolumeUSDT;
+      const volumeChangePercentUSDT = candle1VolumeUSDT > 0
+        ? ((candle2VolumeUSDT - candle1VolumeUSDT) / candle1VolumeUSDT) * 100
+        : 0;
+
+      // Try to fetch Open Interest data (for futures/perpetual contracts)
+      let previousOI = this.oiCache.get(symbol) || null;
+      let currentOI = null;
+      let oiChange = null;
+      let oiChangePercent = null;
+
+      try {
+        // Convert spot symbol to futures symbol (e.g., BTC/USDT -> BTC/USDT:USDT)
+        const futuresSymbol = symbol.includes(':') ? symbol : `${symbol}:USDT`;
+
+        // Fetch open interest
+        const openInterest = await this.exchange.fetchOpenInterest(futuresSymbol);
+        currentOI = openInterest?.openInterestAmount || null;
+
+        // Store current OI for next comparison and calculate change
+        if (currentOI) {
+          if (previousOI) {
+            oiChange = currentOI - previousOI;
+            oiChangePercent = previousOI > 0 ? ((oiChange / previousOI) * 100) : 0;
+          }
+          this.oiCache.set(symbol, currentOI);
+        }
+      } catch (oiError) {
+        // OI not available for this symbol (likely spot only)
+        // This is not an error, just means it's spot trading
+      }
+
+      // Fetch market cap
+      let marketCap = null;
+      try {
+        const ticker = await this.exchange.fetchTicker(symbol);
+        // Market cap = price * circulating supply (if available)
+        // Most exchanges don't provide this, so we'll try to get it from the ticker info
+        marketCap = ticker?.info?.market_cap || ticker?.info?.marketCap || null;
+      } catch (mcError) {
+        // Market cap not available
+      }
+
+      return {
+        exchange: this.name,
+        symbol: symbol,
+        timeframe: '15m',
+
+        // Candle 1 data (previous - 15 min ago)
+        candle1: {
+          timestamp: candle1[0],
+          datetime: new Date(candle1[0]).toISOString(),
+          open: candle1[1],
+          high: candle1[2],
+          low: candle1[3],
+          close: candle1[4],
+          volume: candle1Volume,
+          volumeUSDT: candle1VolumeUSDT,
+          openInterest: previousOI
+        },
+
+        // Candle 2 data (current/latest)
+        candle2: {
+          timestamp: candle2[0],
+          datetime: new Date(candle2[0]).toISOString(),
+          open: candle2[1],
+          high: candle2[2],
+          low: candle2[3],
+          close: candle2[4],
+          volume: candle2Volume,
+          volumeUSDT: candle2VolumeUSDT,
+          openInterest: currentOI
+        },
+
+        // For backward compatibility
+        previous: {
+          timestamp: candle1[0],
+          datetime: new Date(candle1[0]).toISOString(),
+          open: candle1[1],
+          high: candle1[2],
+          low: candle1[3],
+          close: candle1[4],
+          volume: candle1Volume,
+          volumeUSDT: candle1VolumeUSDT,
+          openInterest: previousOI
+        },
+
+        current: {
+          timestamp: candle2[0],
+          datetime: new Date(candle2[0]).toISOString(),
+          open: candle2[1],
+          high: candle2[2],
+          low: candle2[3],
+          close: candle2[4],
+          volume: candle2Volume,
+          volumeUSDT: candle2VolumeUSDT,
+          openInterest: currentOI
+        },
+
+        // Market cap
+        marketCap: marketCap,
+
+        // Volume comparison
+        comparison: {
+          volumeChange: volumeChange,
+          volumeChangePercent: volumeChangePercent,
+          volumeChangeUSDT: volumeChangeUSDT,
+          volumeChangePercentUSDT: volumeChangePercentUSDT,
+          isIncreasing: volumeChange > 0,
+          oiChange: oiChange,
+          oiChangePercent: oiChangePercent
+        }
+      };
+    } catch (error) {
+      throw new Error(`${this.name} - Error fetching volume for ${symbol}: ${error.message}`);
+    }
+  }
+
+  /**
+   * Get M15 volumes for multiple tokens
+   * @param {Array<string>} symbols - Array of trading pairs
+   * @returns {Promise<Array>} Array of volume data
+   */
+  async getMultipleVolumes(symbols) {
+    const results = [];
+
+    for (const symbol of symbols) {
+      try {
+        const volumeData = await this.getM15Volume(symbol);
+        results.push(volumeData);
+      } catch (error) {
+        results.push({
+          exchange: this.name,
+          symbol: symbol,
+          error: error.message,
+          timestamp: Date.now()
+        });
+      }
+    }
+
+    return results;
+  }
+
+  /**
+   * Get all available tokens/markets from Gate.io
+   * @param {Object} filters - Filter options
+   * @returns {Promise<Array<string>>} Array of trading pairs
+   */
+  async getAllTokens(filters = {}) {
+    try {
+      const markets = await this.exchange.loadMarkets();
+      const tickers = await this.exchange.fetchTickers();
+
+      let symbols = Object.keys(markets).filter(symbol => {
+        const market = markets[symbol];
+
+        // Filter by quote asset (e.g., only USDT pairs)
+        if (filters.quoteAsset && market.quote !== filters.quoteAsset) {
+          return false;
+        }
+
+        // Filter out inactive markets
+        if (!market.active) {
+          return false;
+        }
+
+        // Filter by market type (spot only)
+        if (market.type !== 'spot') {
+          return false;
+        }
+
+        // Exclude leveraged tokens
+        if (filters.excludeTokens) {
+          const symbolUpper = symbol.toUpperCase();
+          for (const pattern of filters.excludeTokens) {
+            if (symbolUpper.includes(pattern)) {
+              return false;
+            }
+          }
+        }
+
+        // Filter by minimum 24h volume
+        if (filters.minVolume24h && tickers[symbol]) {
+          const volume24h = tickers[symbol].quoteVolume || 0;
+          if (volume24h < filters.minVolume24h) {
+            return false;
+          }
+        }
+
+        return true;
+      });
+
+      return symbols.sort();
+    } catch (error) {
+      throw new Error(`${this.name} - Error fetching tokens: ${error.message}`);
+    }
+  }
+
+  /**
+   * Get filtered tokens with their 24h volume info
+   * @param {Object} filters - Filter options
+   * @returns {Promise<Array>} Array of token info
+   */
+  async getTokensWithVolume(filters = {}) {
+    try {
+      const markets = await this.exchange.loadMarkets();
+      const tickers = await this.exchange.fetchTickers();
+
+      let tokens = [];
+
+      for (const symbol in markets) {
+        const market = markets[symbol];
+        const ticker = tickers[symbol];
+
+        // Apply same filters as getAllTokens
+        if (filters.quoteAsset && market.quote !== filters.quoteAsset) continue;
+        if (!market.active) continue;
+        if (market.type !== 'spot') continue;
+
+        if (filters.excludeTokens) {
+          const symbolUpper = symbol.toUpperCase();
+          let shouldExclude = false;
+          for (const pattern of filters.excludeTokens) {
+            if (symbolUpper.includes(pattern)) {
+              shouldExclude = true;
+              break;
+            }
+          }
+          if (shouldExclude) continue;
+        }
+
+        const volume24h = ticker?.quoteVolume || 0;
+        if (filters.minVolume24h && volume24h < filters.minVolume24h) continue;
+
+        tokens.push({
+          symbol: symbol,
+          volume24h: volume24h,
+          price: ticker?.last || 0
+        });
+      }
+
+      // Sort by 24h volume descending
+      tokens.sort((a, b) => b.volume24h - a.volume24h);
+
+      return tokens;
+    } catch (error) {
+      throw new Error(`${this.name} - Error fetching tokens with volume: ${error.message}`);
+    }
+  }
+
+  /**
+   * Check if exchange is operational
+   * @returns {Promise<boolean>}
+   */
+  async checkStatus() {
+    try {
+      // Try fetching markets as a more reliable status check
+      const markets = await this.exchange.loadMarkets();
+      return markets && Object.keys(markets).length > 0;
+    } catch (error) {
+      console.error(`Status check error: ${error.message}`);
+      return false;
+    }
+  }
+}
+
+module.exports = GateTracker;

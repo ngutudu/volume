@@ -1,0 +1,202 @@
+const ccxt = require('ccxt');
+
+class BybitTracker {
+  constructor(config) {
+    this.exchange = new ccxt.bybit({
+      apiKey: config.apiKey,
+      secret: config.secret,
+      enableRateLimit: true,
+      options: {
+        defaultType: 'linear' // Use USDT perpetual contracts
+      }
+    });
+    this.name = 'Bybit';
+    this.oiCache = new Map(); // Cache for OI to compare with previous values
+  }
+
+  /**
+   * Get M15 volume and OI for a specific token
+   * @param {string} symbol - Trading pair (e.g., 'BTC/USDT' or 'BTC/USDT:USDT')
+   * @returns {Promise<Object>} Volume and OI data with current and previous candles
+   */
+  async getM15Volume(symbol) {
+    try {
+      // Convert to perpetual symbol if needed
+      const perpSymbol = symbol.includes(':') ? symbol : `${symbol}:USDT`;
+
+      // Fetch OHLCV data for 15m timeframe (last 2 candles for comparison)
+      const ohlcv = await this.exchange.fetchOHLCV(perpSymbol, '15m', undefined, 2);
+
+      if (!ohlcv || ohlcv.length < 2) {
+        throw new Error(`Insufficient data available for ${symbol}`);
+      }
+
+      // Get candles: [0] = previous, [1] = current
+      const candle1 = ohlcv[0]; // Previous
+      const candle2 = ohlcv[1]; // Current
+
+      // Compare candle 1 vs candle 2
+      const candle1Volume = candle1[5];
+      const candle2Volume = candle2[5];
+      const candle1VolumeUSDT = candle1Volume * candle1[4];
+      const candle2VolumeUSDT = candle2Volume * candle2[4];
+
+      // Calculate volume change percentage (candle 1 vs candle 2)
+      const volumeChange = candle2Volume - candle1Volume;
+      const volumeChangePercent = candle1Volume > 0
+        ? ((candle2Volume - candle1Volume) / candle1Volume) * 100
+        : 0;
+
+      const volumeChangeUSDT = candle2VolumeUSDT - candle1VolumeUSDT;
+      const volumeChangePercentUSDT = candle1VolumeUSDT > 0
+        ? ((candle2VolumeUSDT - candle1VolumeUSDT) / candle1VolumeUSDT) * 100
+        : 0;
+
+      // Fetch Open Interest data
+      let previousOI = this.oiCache.get(symbol) || null;
+      let currentOI = null;
+      let oiChange = null;
+      let oiChangePercent = null;
+
+      try {
+        const openInterest = await this.exchange.fetchOpenInterest(perpSymbol);
+        currentOI = openInterest?.openInterestAmount || openInterest?.openInterestValue || null;
+
+        // Store current OI for next comparison
+        if (currentOI) {
+          if (previousOI) {
+            oiChange = currentOI - previousOI;
+            oiChangePercent = previousOI > 0 ? ((oiChange / previousOI) * 100) : 0;
+          }
+          this.oiCache.set(symbol, currentOI);
+        }
+      } catch (oiError) {
+        // OI not available for this symbol
+        console.log(`OI not available for ${symbol} on ${this.name}: ${oiError.message}`);
+      }
+
+      // Fetch market cap
+      let marketCap = null;
+      try {
+        const ticker = await this.exchange.fetchTicker(perpSymbol);
+        marketCap = ticker?.info?.market_cap || ticker?.info?.marketCap || null;
+      } catch (mcError) {
+        // Market cap not available
+      }
+
+      return {
+        exchange: this.name,
+        symbol: symbol,
+        timeframe: '15m',
+
+        // Candle 1 data (previous - 15 min ago)
+        candle1: {
+          timestamp: candle1[0],
+          datetime: new Date(candle1[0]).toISOString(),
+          open: candle1[1],
+          high: candle1[2],
+          low: candle1[3],
+          close: candle1[4],
+          volume: candle1Volume,
+          volumeUSDT: candle1VolumeUSDT,
+          openInterest: previousOI
+        },
+
+        // Candle 2 data (current/latest)
+        candle2: {
+          timestamp: candle2[0],
+          datetime: new Date(candle2[0]).toISOString(),
+          open: candle2[1],
+          high: candle2[2],
+          low: candle2[3],
+          close: candle2[4],
+          volume: candle2Volume,
+          volumeUSDT: candle2VolumeUSDT,
+          openInterest: currentOI
+        },
+
+        // For backward compatibility
+        previous: {
+          timestamp: candle1[0],
+          datetime: new Date(candle1[0]).toISOString(),
+          open: candle1[1],
+          high: candle1[2],
+          low: candle1[3],
+          close: candle1[4],
+          volume: candle1Volume,
+          volumeUSDT: candle1VolumeUSDT,
+          openInterest: previousOI
+        },
+
+        current: {
+          timestamp: candle2[0],
+          datetime: new Date(candle2[0]).toISOString(),
+          open: candle2[1],
+          high: candle2[2],
+          low: candle2[3],
+          close: candle2[4],
+          volume: candle2Volume,
+          volumeUSDT: candle2VolumeUSDT,
+          openInterest: currentOI
+        },
+
+        // Market cap
+        marketCap: marketCap,
+
+        // Volume and OI comparison
+        comparison: {
+          volumeChange: volumeChange,
+          volumeChangePercent: volumeChangePercent,
+          volumeChangeUSDT: volumeChangeUSDT,
+          volumeChangePercentUSDT: volumeChangePercentUSDT,
+          isIncreasing: volumeChange > 0,
+          oiChange: oiChange,
+          oiChangePercent: oiChangePercent
+        }
+      };
+    } catch (error) {
+      throw new Error(`${this.name} - Error fetching volume for ${symbol}: ${error.message}`);
+    }
+  }
+
+  /**
+   * Get M15 volumes for multiple tokens
+   * @param {Array<string>} symbols - Array of trading pairs
+   * @returns {Promise<Array>} Array of volume data
+   */
+  async getMultipleVolumes(symbols) {
+    const results = [];
+
+    for (const symbol of symbols) {
+      try {
+        const volumeData = await this.getM15Volume(symbol);
+        results.push(volumeData);
+      } catch (error) {
+        results.push({
+          exchange: this.name,
+          symbol: symbol,
+          error: error.message,
+          timestamp: Date.now()
+        });
+      }
+    }
+
+    return results;
+  }
+
+  /**
+   * Check if exchange is operational
+   * @returns {Promise<boolean>}
+   */
+  async checkStatus() {
+    try {
+      const markets = await this.exchange.loadMarkets();
+      return markets && Object.keys(markets).length > 0;
+    } catch (error) {
+      console.error(`${this.name} status check error: ${error.message}`);
+      return false;
+    }
+  }
+}
+
+module.exports = BybitTracker;
