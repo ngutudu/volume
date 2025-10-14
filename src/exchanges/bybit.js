@@ -1,7 +1,8 @@
 const ccxt = require('ccxt');
+const MarketCapFetcher = require('../utils/marketCapFetcher');
 
 class BybitTracker {
-  constructor(config) {
+  constructor(config, cmcApiKey) {
     this.exchange = new ccxt.bybit({
       apiKey: config.apiKey,
       secret: config.secret,
@@ -12,6 +13,7 @@ class BybitTracker {
     });
     this.name = 'Bybit';
     this.oiCache = new Map(); // Cache for OI to compare with previous values
+    this.marketCapFetcher = cmcApiKey ? new MarketCapFetcher(cmcApiKey) : null;
   }
 
   /**
@@ -75,13 +77,10 @@ class BybitTracker {
         console.log(`OI not available for ${symbol} on ${this.name}: ${oiError.message}`);
       }
 
-      // Fetch market cap
+      // Fetch market cap from CoinMarketCap
       let marketCap = null;
-      try {
-        const ticker = await this.exchange.fetchTicker(perpSymbol);
-        marketCap = ticker?.info?.market_cap || ticker?.info?.marketCap || null;
-      } catch (mcError) {
-        // Market cap not available
+      if (this.marketCapFetcher) {
+        marketCap = await this.marketCapFetcher.fetchMarketCap(symbol);
       }
 
       return {

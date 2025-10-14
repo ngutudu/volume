@@ -1,41 +1,42 @@
 const config = require('./config/config');
 const GateTracker = require('./src/exchanges/gate');
-const BybitTracker = require('./src/exchanges/bybit');
 const VolumeAggregator = require('./src/utils/volumeAggregator');
 const VolumeMonitor = require('./src/utils/monitor');
 const Logger = require('./src/utils/logger');
 const TelegramNotifier = require('./src/utils/telegram');
+const CEXTokenFilter = require('./src/utils/cexTokenFilter');
 
 // Initialize logger
 const logger = new Logger(config.logLevel);
 
+// Initialize CEX token filter (Binance, Upbit, Bithumb)
+const cexFilter = new CEXTokenFilter();
+
 // Initialize Telegram notifier
 const telegram = new TelegramNotifier({
   ...config.telegram,
-  volumeSpike: config.volumeSpike
+  volumeSpike: config.volumeSpike,
+  cexFilter: cexFilter
 });
 
 // Initialize exchanges
-const gateTracker = new GateTracker(config.exchanges.gate);
-const bybitTracker = new BybitTracker(config.exchanges.bybit);
+const gateTracker = new GateTracker(config.exchanges.gate, config.coinMarketCap.apiKey);
 
 // Initialize aggregator
 const aggregator = new VolumeAggregator();
 aggregator.addTracker(gateTracker);
-if (config.exchanges.bybit.enabled) {
-  aggregator.addTracker(bybitTracker);
-}
 
 // Initialize monitor
 const monitor = new VolumeMonitor(aggregator, config);
 
 // Set up event handlers
-monitor.on('volumeUpdate', (update) => {
-  logger.info(`Volume update for ${update.symbol}`);
-  update.data.forEach(volumeData => {
-    logger.logVolume(volumeData);
-  });
-});
+// Commenting out volumeUpdate logging - only log when sending to Telegram
+// monitor.on('volumeUpdate', (update) => {
+//   logger.info(`Volume update for ${update.symbol}`);
+//   update.data.forEach(volumeData => {
+//     logger.logVolume(volumeData);
+//   });
+// });
 
 monitor.on('volumeSpike', async (alert) => {
   logger.warn('VOLUME SPIKE DETECTED!', {

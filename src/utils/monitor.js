@@ -114,7 +114,7 @@ class VolumeMonitor extends EventEmitter {
    * @param {string} symbol - Trading pair
    * @param {Array} exchangeData - Exchange data
    */
-  checkVolumeAlerts(symbol, exchangeData) {
+  async checkVolumeAlerts(symbol, exchangeData) {
     // Check if token is blacklisted
     if (this.isBlacklisted(symbol)) {
       return; // Skip blacklisted tokens
@@ -135,34 +135,43 @@ class VolumeMonitor extends EventEmitter {
           : 0;
         const isPriceIncreasing = priceChange > 0;
 
-        // Alert conditions:
-        // 1. Volume spike >= threshold (e.g., 50%)
-        // 2. Price increase > minPriceChangePercent (e.g., 1%)
-        // 3. Not already notified within cache duration (10 minutes)
-        const minPriceChange = this.config.volumeSpike.minPriceChangePercent || 1;
-        if (data.comparison.volumeChangePercentUSDT >= spikeThreshold &&
-            priceChangePercent > minPriceChange) {
+        // Check if token meets Telegram alert criteria: >300% volume + >1% price
+        // Only process and log tokens that will actually be sent to Telegram
+        const meetsExtremeVolumeCriteria = data.comparison.volumeChangePercentUSDT > 300 && priceChangePercent > 1;
+
+        if (meetsExtremeVolumeCriteria) {
+          // Log only tokens that meet Telegram criteria
+          console.log(`\n[TELEGRAM ALERT] ${symbol} on ${data.exchange}:`);
+          console.log(`  Volume Change: ${data.comparison.volumeChangePercentUSDT.toFixed(2)}% (>300%)`);
+          console.log(`  Price Change: ${priceChangePercent.toFixed(2)}% (>1%)`);
 
           // Check if notification was already sent recently
           if (this.isNotificationCached(symbol, data.exchange)) {
-            console.log(`[${new Date().toLocaleTimeString()}] Skipping duplicate alert for ${symbol} on ${data.exchange} (cached)`);
+            console.log(`  ⏭️  Skipping - already notified (cached)\n`);
             continue;
           }
 
           // Cache this notification
           this.cacheNotification(symbol, data.exchange);
 
+          // Check if token is in favorites list
+          const baseToken = symbol.split('/')[0].toUpperCase();
+          const isFavorite = this.config.favoriteTokens?.includes(baseToken) || false;
+
+          console.log(`  📨 SENDING TELEGRAM ALERT\n`);
+
           this.emit('volumeSpike', {
             symbol,
             exchange: data.exchange,
             current: data.current,
             previous: data.previous,
-            marketCap: data.marketCap,
             comparison: {
               ...data.comparison,
               priceChange: priceChange,
               priceChangePercent: priceChangePercent
             },
+            marketCap: data.marketCap,
+            isFavorite: isFavorite,
             threshold: spikeThreshold,
             timestamp: Date.now(),
             message: `Volume spike detected: ${symbol} on ${data.exchange} - ${data.comparison.volumeChangePercentUSDT.toFixed(2)}% increase, Price: +${priceChangePercent.toFixed(2)}%`

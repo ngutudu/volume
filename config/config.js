@@ -2,21 +2,17 @@ require('dotenv').config();
 
 module.exports = {
   exchanges: {
-    binance: {
-      apiKey: process.env.BINANCE_API_KEY || '',
-      secret: process.env.BINANCE_API_SECRET || '',
-      enabled: process.env.BINANCE_ENABLED === 'true' || false
-    },
-    bybit: {
-      apiKey: process.env.BYBIT_API_KEY || '',
-      secret: process.env.BYBIT_API_SECRET || '',
-      enabled: process.env.BYBIT_ENABLED === 'true' || false
-    },
     gate: {
       apiKey: process.env.GATE_API_KEY || '',
       secret: process.env.GATE_API_SECRET || '',
       enabled: process.env.GATE_ENABLED === 'true' || true
     }
+  },
+
+  // CoinMarketCap API Configuration
+  coinMarketCap: {
+    apiKey: process.env.COINMARKETCAP_API_KEY || '',
+    enabled: process.env.COINMARKETCAP_ENABLED === 'true' || true
   },
 
   // Token tracking mode
@@ -52,6 +48,15 @@ module.exports = {
     // Add more patterns as needed
   ],
 
+  // Favorite tokens list - tokens in this list will have special marking in Telegram alerts
+  favoriteTokens: [
+    // Add your favorite tokens here (base symbol only, e.g., 'BTC', 'ETH')
+    // 'BTC',
+    // 'ETH',
+    // 'SOL',
+    'U',
+  ],
+
   // Bot settings
   updateInterval: parseInt(process.env.UPDATE_INTERVAL) || 60000, // 1 minute (60 seconds)
   timeframe: '15m', // M15 timeframe
@@ -70,6 +75,7 @@ module.exports = {
     thresholdPercent: parseFloat(process.env.VOLUME_SPIKE_THRESHOLD) || 50, // Alert if volume increases by 50% or more
     minVolumeUSDT: parseFloat(process.env.MIN_VOLUME_USDT_ALERT) || 100000, // Minimum volume in USDT to trigger alert (default: 100k)
     minPriceChangePercent: parseFloat(process.env.MIN_PRICE_CHANGE_PERCENT) || 1, // Minimum price change % to trigger alert (default: 1%)
+    requireFuturesPair: process.env.REQUIRE_FUTURES_PAIR === 'true' || true, // Only alert for tokens that have futures pairs (default: true)
   },
 
   // Volume alert thresholds (optional - for absolute volume thresholds)

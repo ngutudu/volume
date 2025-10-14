@@ -4,6 +4,7 @@ class TelegramNotifier {
   constructor(config) {
     this.enabled = config.enabled && config.botToken && config.chatId;
     this.config = config; // Store full config for access to volumeSpike settings
+    this.cexFilter = config.cexFilter; // Store CEX filter instance
 
     if (this.enabled) {
       this.bot = new TelegramBot(config.botToken, { polling: false });
@@ -49,22 +50,47 @@ class TelegramNotifier {
       previous,
       comparison,
       threshold,
-      marketCap
+      marketCap,
+      isFavorite
     } = alertData;
 
-    const emoji = '🚀';
-    const priceEmoji = comparison.priceChangePercent > 0 ? '📈' : '📉';
+    // Check if token is listed on exchanges (Binance Alpha, Upbit, Bithumb)
+    let exchangeListings = [];
+    if (this.cexFilter) {
+      try {
+        exchangeListings = await this.cexFilter.getTokenExchanges(symbol);
+      } catch (error) {
+        console.error(`[Telegram] Failed to check CEX listings for ${symbol}:`, error.message);
+      }
+    }
 
-    // Generate Gate.io perpetual/futures trading link
+    // Use special emoji for favorite tokens
+    const emoji = isFavorite ? '⭐ 🚀' : '🚀';
+    const priceEmoji = comparison.priceChangePercent > 0 ? '📈' : '📉';
+    const favoriteTag = isFavorite ? ' *[⭐ FAVORITE]*' : '';
+    const exchangeTag = exchangeListings.length > 0 ? ` *[🟡 ${exchangeListings.join(', ')}]*` : '';
+
+    // Generate Gate.io trading links
     // Convert symbol format: BTC/USDT -> BTC_USDT
     const gateSymbol = symbol.replace('/', '_');
-    const gatePerpsLink = `https://www.gate.io/futures/usdt/${gateSymbol}`;
+    const gateSpotLink = `https://www.gate.io/trade/${gateSymbol}`;
+    const gatePerpsLink = `https://www.gate.io/futures/USDT/${gateSymbol}`;
 
     // Format OI data if available (handle both null and undefined)
     let oiSection = '';
     const hasCurrentOI = current.openInterest != null;
     const hasPreviousOI = previous.openInterest != null;
     const hasOIChange = comparison.oiChangePercent != null;
+
+    // Debug logging
+    console.log(`[Telegram] ${symbol} OI Debug:`, {
+      currentOI: current.openInterest,
+      previousOI: previous.openInterest,
+      oiChangePercent: comparison.oiChangePercent,
+      hasCurrentOI,
+      hasPreviousOI,
+      hasOIChange
+    });
 
     if (hasCurrentOI || hasPreviousOI) {
       if (hasCurrentOI && hasPreviousOI && hasOIChange) {
@@ -88,20 +114,19 @@ ${oiEmoji} *Open Interest (OI) - M15 Candles:*
 
     // Format market cap if available
     let marketCapSection = '';
-    if (marketCap != null) {
-      const mcInMillions = marketCap / 1000000;
-      const mcInBillions = marketCap / 1000000000;
-      const formattedMC = mcInBillions >= 1
-        ? `$${mcInBillions.toFixed(2)}B`
-        : `$${mcInMillions.toFixed(2)}M`;
-      marketCapSection = `\n💰 *Market Cap:* ${formattedMC}\n`;
+    if (marketCap) {
+      const marketCapBillions = marketCap / 1_000_000_000;
+      marketCapSection = `
+💰 *Market Cap:*
+• $${marketCapBillions.toFixed(2)}B
+`;
     }
 
     const message = `
-${emoji} *VOLUME SPIKE ALERT!*
+${emoji} *VOLUME SPIKE ALERT!*${favoriteTag}${exchangeTag}
 
-*Exchange:* ${exchange}
-*Token:* \`${symbol}\`${marketCapSection}
+*Token:* \`${symbol}\`
+
 *📊 Volume (M15 Candles):*
 • Previous: $${previous.volumeUSDT?.toLocaleString('en-US', { minimumFractionDigits: 0, maximumFractionDigits: 0 })}
 • Current: $${current.volumeUSDT?.toLocaleString('en-US', { minimumFractionDigits: 0, maximumFractionDigits: 0 })}
@@ -111,14 +136,14 @@ ${priceEmoji} *Price Change:*
 • Previous: $${previous.close?.toFixed(6)}
 • Current: $${current.close?.toFixed(6)}
 • Change: *${comparison.priceChangePercent >= 0 ? '+' : ''}${comparison.priceChangePercent?.toFixed(2)}%*
-${oiSection}
+${oiSection}${marketCapSection}
 *⚙️ Alert Conditions Met:*
 ✅ Volume spike: ≥${threshold}%
 ✅ Price change: >${this.config?.volumeSpike?.minPriceChangePercent || 1}%
 
-🔗 [Open on Gate.io](${gatePerpsLink})
+🔗 [Spot](${gateSpotLink}) | [Futures](${gatePerpsLink})
 
-⏰ ${new Date().toLocaleString()}
+⏰ ${new Date().toLocaleString('en-US', { timeZone: 'Asia/Bangkok', hour12: false })} (UTC+7)
     `.trim();
 
     return await this.sendMessage(message);
@@ -136,7 +161,7 @@ ${oiSection}
 ${errorMessage}
 \`\`\`
 
-⏰ ${new Date().toLocaleString()}
+⏰ ${new Date().toLocaleString('en-US', { timeZone: 'Asia/Bangkok', hour12: false })} (UTC+7)
     `.trim();
 
     return await this.sendMessage(message);
@@ -152,7 +177,7 @@ ${errorMessage}
 
 ${status}
 
-⏰ ${new Date().toLocaleString()}
+⏰ ${new Date().toLocaleString('en-US', { timeZone: 'Asia/Bangkok', hour12: false })} (UTC+7)
     `.trim();
 
     return await this.sendMessage(message);

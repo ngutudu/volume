@@ -1,7 +1,8 @@
 const ccxt = require('ccxt');
+const MarketCapFetcher = require('../utils/marketCapFetcher');
 
 class GateTracker {
-  constructor(config) {
+  constructor(config, cmcApiKey) {
     this.exchange = new ccxt.gate({
       apiKey: config.apiKey,
       secret: config.secret,
@@ -12,6 +13,7 @@ class GateTracker {
     });
     this.name = 'Gate.io';
     this.oiCache = new Map(); // Cache for OI to compare with previous values
+    this.marketCapFetcher = cmcApiKey ? new MarketCapFetcher(cmcApiKey) : null;
   }
 
   /**
@@ -61,30 +63,32 @@ class GateTracker {
 
         // Fetch open interest
         const openInterest = await this.exchange.fetchOpenInterest(futuresSymbol);
-        currentOI = openInterest?.openInterestAmount || null;
+        currentOI = openInterest?.openInterestAmount || openInterest?.openInterestValue || null;
 
         // Store current OI for next comparison and calculate change
         if (currentOI) {
           if (previousOI) {
             oiChange = currentOI - previousOI;
             oiChangePercent = previousOI > 0 ? ((oiChange / previousOI) * 100) : 0;
+            console.log(`[${this.name}] ${symbol} OI: Previous=${previousOI}, Current=${currentOI}, Change=${oiChangePercent.toFixed(2)}%`);
+          } else {
+            console.log(`[${this.name}] ${symbol} OI: Current=${currentOI} (first fetch, no previous data)`);
           }
           this.oiCache.set(symbol, currentOI);
         }
       } catch (oiError) {
-        // OI not available for this symbol (likely spot only)
-        // This is not an error, just means it's spot trading
+        // Gate.io doesn't support fetchOpenInterest in CCXT
+        // This is expected - we rely on Bybit for OI data instead
+        // Only log unexpected errors (not "not supported" messages)
+        if (!oiError.message.includes('not supported') && !oiError.message.includes('not implemented')) {
+          console.log(`[${this.name}] ${symbol} - OI error: ${oiError.message}`);
+        }
       }
 
-      // Fetch market cap
+      // Fetch market cap from CoinMarketCap
       let marketCap = null;
-      try {
-        const ticker = await this.exchange.fetchTicker(symbol);
-        // Market cap = price * circulating supply (if available)
-        // Most exchanges don't provide this, so we'll try to get it from the ticker info
-        marketCap = ticker?.info?.market_cap || ticker?.info?.marketCap || null;
-      } catch (mcError) {
-        // Market cap not available
+      if (this.marketCapFetcher) {
+        marketCap = await this.marketCapFetcher.fetchMarketCap(symbol);
       }
 
       return {
