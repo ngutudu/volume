@@ -49,17 +49,53 @@ module.exports = {
   ],
 
   // Favorite tokens list - tokens in this list will have special marking in Telegram alerts
+  // These are Binance Alpha exclusive tokens (not on Upbit or Bithumb)
   favoriteTokens: [
-    // Add your favorite tokens here (base symbol only, e.g., 'BTC', 'ETH')
-    // 'BTC',
-    // 'ETH',
-    // 'SOL',
-    'U',
+    '$PAAL', '$RIF', '$URO', '4', 'AA', 'AB', 'AFT', 'AGON',
+    'AGT', 'AIA', 'AIBOT', 'AICELL', 'AIMONICA', 'AIN', 'AIO', 'AIOT',
+    'AITECH', 'AIXBT', 'AIXCB', 'AKE', 'ALCH', 'ALEO', 'ALON', 'ANON',
+    'AOP', 'APU', 'APX', 'ARC', 'ARIA', 'ASP', 'ASRR', 'AVAAI',
+    'B', 'B2', 'BANANAS31', 'BANK', 'BAS', 'BDXN', 'BEE', 'BEETS',
+    'BGSC', 'BID', 'BITCOIN', 'BLESS', 'BLUM', 'BNB CARD', 'BNBXBT', 'BOB',
+    'BOMB', 'BOOM', 'BOOP', 'BOOST', 'BOT', 'BR', 'BRIC', 'BROCCOLI',
+    'BSU', 'BTG', 'BUBB', 'BULLA', 'BUZZ', 'CA', 'CDL', 'CELB',
+    'CESS', 'CGPT', 'CHEEMS', 'CKP', 'CLANKER', 'COA', 'COAI', 'COCO',
+    'CORL', 'CPOOL', 'CROSS', 'CULT', 'CYC', 'CYPR', 'DAM', 'DARK',
+    'DARKSTAR', 'DEGEN', 'DEGENAI', 'DELABS', 'DGC', 'DL', 'DMC', 'DOLO',
+    'DONKEY', 'DORA', 'ECHO', 'EDEN', 'EDGEN', 'EGL1', 'ELDE', 'ELIZA',
+    'ENSO', 'ESPORTS', 'EVAA', 'EVAN', 'FAI', 'FAIR3', 'FARTCOIN', 'FHE',
+    'FIR', 'FLY', 'FOREST', 'FREYA', 'FROG', 'FROGGIE', 'FST', 'FUEL',
+    'FWOG', 'GAIA', 'GAIN', 'GAME', 'GATA', 'GEAR', 'GEL', 'GHIBLI',
+    'GIGGLE', 'GM', 'GNON', 'GOATED', 'GORILLA', 'GORK', 'GOUT', 'GPS',
+    'GRIFFAIN', 'GRIFT', 'HANA', 'HAPPY', 'HAT', 'HIPPO', 'HOUSE', 'ICNT',
+    'IDOL', 'JAGER', 'JANITOR', 'JELLYJELLY', 'JOJO', 'K', 'KGEN', 'KILO',
+    'KLINK', 'KOGE', 'KOMA', 'LIGHT', 'LLM', 'LMT', 'LN', 'LOT',
+    'LUCE', 'LUNAI', 'LYN', 'M', 'MAIGA', 'MAT', 'MAXONSOL', 'MCH',
+    'METAV', 'MGO', 'MGP', 'MIA', 'MILK', 'MIRAI', 'MIRROR', 'MITO',
+    'MLG', 'MM', 'MOG', 'MONKY', 'MORE', 'MPLX', 'MTP', 'MUBARAK',
+    'MUBARAKAH', 'MYX', 'NAORIS', 'NAVX', 'NEUR', 'NODE', 'NS', 'NUMI',
+    'OBOL', 'ODOS', 'OIK', 'OL', 'OLAS', 'OPUS', 'OVL', 'P',
+    'PAIN', 'PAL', 'PALU', 'PERRY', 'PFVS', 'PHY', 'PINGPONG', 'PIPE',
+    'PIPPIN', 'PLAY', 'POP', 'PORT3', 'PRAI', 'PSTAKE', 'PTB', 'PUBLIC',
+    'PUNDIAI', 'PUP', 'PYTHIA', 'Q', 'QUQ', 'RCADE', 'RDAC', 'RDO',
+    'REKT', 'REX', 'RFC', 'RHEA', 'RICE', 'RION', 'RIVER', 'ROAM',
+    'RWA', 'SAPIEN', 'SAROS', 'SCA', 'SEKOIA', 'SERAPH', 'SGC', 'SHADOW',
+    'SHARDS', 'SHOGGOTH', 'SIREN', 'SKATE', 'SKI', 'SKYAI', 'SLAY', 'SLX',
+    'SNAI', 'SPA', 'SPX', 'SQD', 'STAR', 'STBL', 'STO', 'STRDY',
+    'STRIKE', 'SUP', 'SWARMS', 'SWTCH', 'TA', 'TAC', 'TAG', 'TAKE',
+    'TAKER', 'TALE', 'TANSSI', 'TAOCAT', 'TAT', 'TCOM', 'TERMINUS', 'TGT',
+    'TOKEN', 'TOWN', 'TRADOOR', 'TRISIG', 'TROLL', 'TRUTH', 'TST', 'TUT',
+    'U', 'UB', 'UFD', 'ULTI', 'UPTOP', 'USELESS', 'VADER', 'VELO',
+    'VELVET', 'VERTAI', 'VFY', 'VINE', 'VINU', 'VISTA', 'VITA', 'VLR',
+    'VRA', 'VVAIFU', 'VVV', 'WAI', 'WHALES', 'WHY', 'WILD', 'WIZARD',
+    'WOD', 'X', 'XCX', 'XLAB', 'XNY', 'XO', 'XPIN', 'YALA',
+    'YNE', 'YZY', 'ZENT', 'ZEREBRO', 'ZEUS', 'ZKJ', 'ZKWASM', 'ZORA',
+    '修仙', '哈基米', '客服小何', '币安人生'
   ],
 
   // Bot settings
   updateInterval: parseInt(process.env.UPDATE_INTERVAL) || 60000, // 1 minute (60 seconds)
-  timeframe: '15m', // M15 timeframe
+  timeframe: process.env.TIMEFRAME || '5m', // Candle timeframe (5m, 15m, 1h, etc.)
   logLevel: process.env.LOG_LEVEL || 'info',
 
   // Telegram settings

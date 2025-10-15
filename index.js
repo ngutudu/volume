@@ -16,11 +16,12 @@ const cexFilter = new CEXTokenFilter();
 const telegram = new TelegramNotifier({
   ...config.telegram,
   volumeSpike: config.volumeSpike,
-  cexFilter: cexFilter
+  cexFilter: cexFilter,
+  timeframe: config.timeframe
 });
 
 // Initialize exchanges
-const gateTracker = new GateTracker(config.exchanges.gate, config.coinMarketCap.apiKey);
+const gateTracker = new GateTracker(config.exchanges.gate, config.coinMarketCap.apiKey, config.timeframe);
 
 // Initialize aggregator
 const aggregator = new VolumeAggregator();

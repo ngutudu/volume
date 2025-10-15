@@ -2,7 +2,7 @@ const ccxt = require('ccxt');
 const MarketCapFetcher = require('../utils/marketCapFetcher');
 
 class GateTracker {
-  constructor(config, cmcApiKey) {
+  constructor(config, cmcApiKey, timeframe = '5m') {
     this.exchange = new ccxt.gate({
       apiKey: config.apiKey,
       secret: config.secret,
@@ -12,19 +12,20 @@ class GateTracker {
       }
     });
     this.name = 'Gate.io';
+    this.timeframe = timeframe; // Configurable timeframe
     this.oiCache = new Map(); // Cache for OI to compare with previous values
     this.marketCapFetcher = cmcApiKey ? new MarketCapFetcher(cmcApiKey) : null;
   }
 
   /**
-   * Get M15 volume for a specific token
+   * Get volume for a specific token
    * @param {string} symbol - Trading pair (e.g., 'BTC/USDT')
    * @returns {Promise<Object>} Volume data with current and previous candles
    */
   async getM15Volume(symbol) {
     try {
-      // Fetch OHLCV data for 15m timeframe (last 2 candles for comparison)
-      const ohlcv = await this.exchange.fetchOHLCV(symbol, '15m', undefined, 2);
+      // Fetch OHLCV data for configured timeframe (last 2 candles for comparison)
+      const ohlcv = await this.exchange.fetchOHLCV(symbol, this.timeframe, undefined, 2);
 
       if (!ohlcv || ohlcv.length < 2) {
         throw new Error(`Insufficient data available for ${symbol}`);
@@ -94,9 +95,9 @@ class GateTracker {
       return {
         exchange: this.name,
         symbol: symbol,
-        timeframe: '15m',
+        timeframe: this.timeframe,
 
-        // Candle 1 data (previous - 15 min ago)
+        // Candle 1 data (previous candle)
         candle1: {
           timestamp: candle1[0],
           datetime: new Date(candle1[0]).toISOString(),
@@ -167,7 +168,7 @@ class GateTracker {
   }
 
   /**
-   * Get M15 volumes for multiple tokens
+   * Get volumes for multiple tokens
    * @param {Array<string>} symbols - Array of trading pairs
    * @returns {Promise<Array>} Array of volume data
    */

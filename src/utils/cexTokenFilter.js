@@ -1,4 +1,5 @@
 const https = require('https');
+const zlib = require('zlib');
 
 class CEXTokenFilter {
   constructor() {
@@ -14,6 +15,13 @@ class CEXTokenFilter {
       binance: new Set(),
       upbit: new Set(),
       bithumb: new Set()
+    };
+
+    // Store additional metadata (e.g., listing time for Binance Alpha)
+    this.metadata = {
+      binance: new Map(), // tokenSymbol -> { listingTime, etc. }
+      upbit: new Map(),
+      bithumb: new Map()
     };
 
     this.lastFetchTimes = {
@@ -43,21 +51,40 @@ class CEXTokenFilter {
         }
       }, (response) => {
         const chunks = [];
+        let stream = response;
 
-        response.on('data', (chunk) => {
+        // Handle GZIP compression
+        const encoding = response.headers['content-encoding'];
+        if (encoding === 'gzip') {
+          stream = response.pipe(zlib.createGunzip());
+        } else if (encoding === 'deflate') {
+          stream = response.pipe(zlib.createInflate());
+        }
+
+        stream.on('data', (chunk) => {
           chunks.push(chunk);
         });
 
-        response.on('end', () => {
+        stream.on('end', () => {
           try {
             const data = Buffer.concat(chunks).toString();
             const json = JSON.parse(data);
 
             if (json.code === '000000' && json.data) {
               this.caches.binance.clear();
+              this.metadata.binance.clear();
+
               json.data.forEach(token => {
                 if (token.symbol) {
-                  this.caches.binance.add(token.symbol.toUpperCase());
+                  const symbolUpper = token.symbol.toUpperCase();
+                  this.caches.binance.add(symbolUpper);
+
+                  // Store metadata (listing time, etc.)
+                  if (token.listingTime) {
+                    this.metadata.binance.set(symbolUpper, {
+                      listingTime: token.listingTime
+                    });
+                  }
                 }
               });
 
@@ -70,6 +97,10 @@ class CEXTokenFilter {
           } catch (error) {
             reject(new Error(`Failed to parse Binance API response: ${error.message}`));
           }
+        });
+
+        stream.on('error', (error) => {
+          reject(new Error(`Stream decompression error: ${error.message}`));
         });
       });
 
@@ -245,12 +276,13 @@ class CEXTokenFilter {
   }
 
   /**
-   * Check which exchanges list the token
+   * Check which exchanges list the token and get metadata
    * @param {string} symbol - Trading pair (e.g., "BTC/USDT", "ETH/USDT")
-   * @returns {Promise<string[]>} - Array of exchange names where token is listed
+   * @returns {Promise<Object>} - Object with exchanges array and metadata
    */
   async getTokenExchanges(symbol) {
     const exchanges = [];
+    const metadata = {};
 
     // Check all exchanges in parallel
     const results = await Promise.allSettled([
@@ -259,8 +291,16 @@ class CEXTokenFilter {
       this.isTokenOnExchange(symbol, 'bithumb')
     ]);
 
+    const baseToken = symbol.split('/')[0].toUpperCase();
+
     if (results[0].status === 'fulfilled' && results[0].value) {
       exchanges.push('BINANCE ALPHA');
+
+      // Get Binance Alpha metadata
+      const binanceMeta = this.metadata.binance.get(baseToken);
+      if (binanceMeta) {
+        metadata.binanceAlpha = binanceMeta;
+      }
     }
     if (results[1].status === 'fulfilled' && results[1].value) {
       exchanges.push('UPBIT');
@@ -269,7 +309,7 @@ class CEXTokenFilter {
       exchanges.push('BITHUMB');
     }
 
-    return exchanges;
+    return { exchanges, metadata };
   }
 
   /**

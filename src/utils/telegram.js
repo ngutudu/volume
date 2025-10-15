@@ -5,6 +5,7 @@ class TelegramNotifier {
     this.enabled = config.enabled && config.botToken && config.chatId;
     this.config = config; // Store full config for access to volumeSpike settings
     this.cexFilter = config.cexFilter; // Store CEX filter instance
+    this.timeframe = config.timeframe; // Store timeframe for dynamic labels
 
     if (this.enabled) {
       this.bot = new TelegramBot(config.botToken, { polling: false });
@@ -12,6 +13,27 @@ class TelegramNotifier {
     } else {
       console.log('Telegram notifications disabled - missing botToken or chatId');
     }
+  }
+
+  /**
+   * Convert timeframe to readable format (e.g., '5m' -> 'M5', '1h' -> 'H1')
+   * @param {string} timeframe - Timeframe string
+   * @returns {string}
+   */
+  getTimeframeLabel(timeframe) {
+    const match = timeframe.match(/^(\d+)([mhd])$/i);
+    if (!match) return timeframe.toUpperCase();
+
+    const value = match[1];
+    const unit = match[2].toLowerCase();
+
+    const unitMap = {
+      'm': 'M',
+      'h': 'H',
+      'd': 'D'
+    };
+
+    return `${unitMap[unit] || unit.toUpperCase()}${value}`;
   }
 
   /**
@@ -56,9 +78,12 @@ class TelegramNotifier {
 
     // Check if token is listed on exchanges (Binance Alpha, Upbit, Bithumb)
     let exchangeListings = [];
+    let cexMetadata = {};
     if (this.cexFilter) {
       try {
-        exchangeListings = await this.cexFilter.getTokenExchanges(symbol);
+        const result = await this.cexFilter.getTokenExchanges(symbol);
+        exchangeListings = result.exchanges;
+        cexMetadata = result.metadata;
       } catch (error) {
         console.error(`[Telegram] Failed to check CEX listings for ${symbol}:`, error.message);
       }
@@ -69,6 +94,25 @@ class TelegramNotifier {
     const priceEmoji = comparison.priceChangePercent > 0 ? '📈' : '📉';
     const favoriteTag = isFavorite ? ' *[⭐ FAVORITE]*' : '';
     const exchangeTag = exchangeListings.length > 0 ? ` *[🟡 ${exchangeListings.join(', ')}]*` : '';
+
+    // Format Binance Alpha listing time if available
+    let binanceListingSection = '';
+    if (cexMetadata.binanceAlpha && cexMetadata.binanceAlpha.listingTime) {
+      const listingDate = new Date(cexMetadata.binanceAlpha.listingTime);
+      // Convert to UTC+7 (Bangkok timezone)
+      const utc7Date = new Date(listingDate.getTime() + (7 * 60 * 60 * 1000));
+      const formattedDate = utc7Date.toLocaleString('en-US', {
+        timeZone: 'Asia/Bangkok',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+        hour12: false
+      });
+      binanceListingSection = `\n🟡 *Binance Alpha Listing:* ${formattedDate} (UTC+7)`;
+    }
 
     // Generate Gate.io trading links
     // Convert symbol format: BTC/USDT -> BTC_USDT
@@ -97,7 +141,7 @@ class TelegramNotifier {
         // Both OI values available - show comparison
         const oiEmoji = comparison.oiChangePercent > 0 ? '📈' : '📉';
         oiSection = `
-${oiEmoji} *Open Interest (OI) - M15 Candles:*
+${oiEmoji} *Open Interest (OI) - ${this.getTimeframeLabel(this.timeframe)} Candles:*
 • Previous OI (Candle 1): ${previous.openInterest.toLocaleString('en-US', { minimumFractionDigits: 0, maximumFractionDigits: 0 })} contracts
 • Current OI (Candle 2): ${current.openInterest.toLocaleString('en-US', { minimumFractionDigits: 0, maximumFractionDigits: 0 })} contracts
 • Change: *${comparison.oiChangePercent >= 0 ? '+' : ''}${comparison.oiChangePercent.toFixed(2)}%*
@@ -105,7 +149,7 @@ ${oiEmoji} *Open Interest (OI) - M15 Candles:*
       } else if (hasCurrentOI) {
         // Only current OI available
         oiSection = `
-📊 *Open Interest (OI) - Current M15:*
+📊 *Open Interest (OI) - Current ${this.getTimeframeLabel(this.timeframe)}:*
 • Current OI (Candle 2): ${current.openInterest.toLocaleString('en-US', { minimumFractionDigits: 0, maximumFractionDigits: 0 })} contracts
 • Previous OI will be available in next alert
 `;
@@ -125,9 +169,9 @@ ${oiEmoji} *Open Interest (OI) - M15 Candles:*
     const message = `
 ${emoji} *VOLUME SPIKE ALERT!*${favoriteTag}${exchangeTag}
 
-*Token:* \`${symbol}\`
+*Token:* \`${symbol}\`${binanceListingSection}
 
-*📊 Volume (M15 Candles):*
+*📊 Volume (${this.getTimeframeLabel(this.timeframe)} Candles):*
 • Previous: $${previous.volumeUSDT?.toLocaleString('en-US', { minimumFractionDigits: 0, maximumFractionDigits: 0 })}
 • Current: $${current.volumeUSDT?.toLocaleString('en-US', { minimumFractionDigits: 0, maximumFractionDigits: 0 })}
 • Change: *+${comparison.volumeChangePercentUSDT?.toFixed(2)}%* ✅
