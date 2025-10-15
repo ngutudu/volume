@@ -27,8 +27,8 @@ const gateTracker = new GateTracker(config.exchanges.gate, config.coinMarketCap.
 const aggregator = new VolumeAggregator();
 aggregator.addTracker(gateTracker);
 
-// Initialize monitor
-const monitor = new VolumeMonitor(aggregator, config);
+// Initialize monitor (pass cexFilter to check for Upbit listings)
+const monitor = new VolumeMonitor(aggregator, config, cexFilter);
 
 // Set up event handlers
 // Commenting out volumeUpdate logging - only log when sending to Telegram

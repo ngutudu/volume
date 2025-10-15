@@ -1,10 +1,11 @@
 const EventEmitter = require('events');
 
 class VolumeMonitor extends EventEmitter {
-  constructor(aggregator, config) {
+  constructor(aggregator, config, cexFilter = null) {
     super();
     this.aggregator = aggregator;
     this.config = config;
+    this.cexFilter = cexFilter; // Store CEX filter for checking Upbit listings
     this.isRunning = false;
     this.intervalId = null;
     this.volumeHistory = new Map();
@@ -140,6 +141,20 @@ class VolumeMonitor extends EventEmitter {
         const meetsExtremeVolumeCriteria = data.comparison.volumeChangePercentUSDT > 300 && priceChangePercent > 1;
 
         if (meetsExtremeVolumeCriteria) {
+          // Check if token is listed on Upbit and skip if it is
+          if (this.cexFilter) {
+            try {
+              const isOnUpbit = await this.cexFilter.isTokenOnExchange(symbol, 'upbit');
+              if (isOnUpbit) {
+                console.log(`\n[SKIPPED] ${symbol} - Listed on Upbit (ignored)\n`);
+                continue;
+              }
+            } catch (error) {
+              console.error(`  ⚠️  Failed to check Upbit listing for ${symbol}: ${error.message}`);
+              // Continue with alert even if check fails
+            }
+          }
+
           // Log only tokens that meet Telegram criteria
           console.log(`\n[TELEGRAM ALERT] ${symbol} on ${data.exchange}:`);
           console.log(`  Volume Change: ${data.comparison.volumeChangePercentUSDT.toFixed(2)}% (>300%)`);
