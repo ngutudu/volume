@@ -141,16 +141,30 @@ class VolumeMonitor extends EventEmitter {
         const meetsExtremeVolumeCriteria = data.comparison.volumeChangePercentUSDT > 300 && priceChangePercent > 1;
 
         if (meetsExtremeVolumeCriteria) {
-          // Check if token is listed on Upbit and skip if it is
+          // Only track Binance Alpha exclusive tokens (on Binance but NOT on Upbit or Bithumb)
           if (this.cexFilter) {
             try {
-              const isOnUpbit = await this.cexFilter.isTokenOnExchange(symbol, 'upbit');
-              if (isOnUpbit) {
-                console.log(`\n[SKIPPED] ${symbol} - Listed on Upbit (ignored)\n`);
+              const isBinanceExclusive = await this.cexFilter.isBinanceAlphaExclusive(symbol);
+
+              if (!isBinanceExclusive) {
+                // Check individual exchanges to provide specific skip reason
+                const [isOnBinance, isOnUpbit, isOnBithumb] = await Promise.all([
+                  this.cexFilter.isTokenOnExchange(symbol, 'binance'),
+                  this.cexFilter.isTokenOnExchange(symbol, 'upbit'),
+                  this.cexFilter.isTokenOnExchange(symbol, 'bithumb')
+                ]);
+
+                if (!isOnBinance) {
+                  console.log(`\n[SKIPPED] ${symbol} - Not on Binance Alpha\n`);
+                } else if (isOnUpbit) {
+                  console.log(`\n[SKIPPED] ${symbol} - Listed on Upbit\n`);
+                } else if (isOnBithumb) {
+                  console.log(`\n[SKIPPED] ${symbol} - Listed on Bithumb\n`);
+                }
                 continue;
               }
             } catch (error) {
-              console.error(`  ⚠️  Failed to check Upbit listing for ${symbol}: ${error.message}`);
+              console.error(`  ⚠️  Failed to check CEX listings for ${symbol}: ${error.message}`);
               // Continue with alert even if check fails
             }
           }

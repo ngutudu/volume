@@ -79,12 +79,30 @@ class CEXTokenFilter {
                   const symbolUpper = token.symbol.toUpperCase();
                   this.caches.binance.add(symbolUpper);
 
-                  // Store metadata (listing time, etc.)
-                  if (token.listingTime) {
-                    this.metadata.binance.set(symbolUpper, {
-                      listingTime: token.listingTime
-                    });
-                  }
+                  // Store comprehensive metadata from Binance Alpha
+                  this.metadata.binance.set(symbolUpper, {
+                    tokenId: token.tokenId,
+                    alphaId: token.alphaId,
+                    name: token.name,
+                    symbol: token.symbol,
+                    chainId: token.chainId,
+                    chainName: token.chainName,
+                    contractAddress: token.contractAddress,
+                    price: token.price,
+                    percentChange24h: token.percentChange24h,
+                    volume24h: token.volume24h,
+                    marketCap: token.marketCap,
+                    fdv: token.fdv,
+                    liquidity: token.liquidity,
+                    holders: token.holders,
+                    listingTime: token.listingTime,
+                    listingCex: token.listingCex,
+                    cexCoinName: token.cexCoinName,
+                    hotTag: token.hotTag,
+                    bnExclusiveState: token.bnExclusiveState,
+                    priceHigh24h: token.priceHigh24h,
+                    priceLow24h: token.priceLow24h
+                  });
                 }
               });
 
@@ -358,6 +376,75 @@ class CEXTokenFilter {
   async forceRefresh(exchange) {
     this.lastFetchTimes[exchange] = 0;
     await this.ensureFreshCache(exchange);
+  }
+
+  /**
+   * Check if token is Binance Alpha exclusive (on Binance but NOT on Upbit or Bithumb)
+   * @param {string} symbol - Trading pair (e.g., 'BTC/USDT')
+   * @returns {Promise<boolean>} True if token is Binance Alpha exclusive
+   */
+  async isBinanceAlphaExclusive(symbol) {
+    try {
+      const [isOnBinance, isOnUpbit, isOnBithumb] = await Promise.all([
+        this.isTokenOnExchange(symbol, 'binance'),
+        this.isTokenOnExchange(symbol, 'upbit'),
+        this.isTokenOnExchange(symbol, 'bithumb')
+      ]);
+
+      // Token must be on Binance Alpha AND NOT on Upbit or Bithumb
+      return isOnBinance && !isOnUpbit && !isOnBithumb;
+    } catch (error) {
+      console.error(`[CEXTokenFilter] Error checking if ${symbol} is Binance Alpha exclusive: ${error.message}`);
+      return false;
+    }
+  }
+
+  /**
+   * Get Binance Alpha information for a token
+   * @param {string} symbol - Trading pair (e.g., 'BTC/USDT')
+   * @returns {Promise<Object|null>} Binance Alpha metadata or null if not found
+   */
+  async getBinanceAlphaInfo(symbol) {
+    try {
+      // Ensure cache is fresh
+      await this.ensureFreshCache('binance');
+
+      // Extract base token from trading pair
+      const baseToken = symbol.split('/')[0].toUpperCase();
+
+      // Get metadata
+      const metadata = this.metadata.binance.get(baseToken);
+
+      if (!metadata) {
+        return null;
+      }
+
+      // Format the data for display
+      return {
+        ...metadata,
+        listingDate: metadata.listingTime ? new Date(metadata.listingTime).toLocaleString('en-US', {
+          timeZone: 'Asia/Bangkok',
+          year: 'numeric',
+          month: '2-digit',
+          day: '2-digit',
+          hour: '2-digit',
+          minute: '2-digit',
+          hour12: false
+        }) : null,
+        // Parse numbers for better display
+        price: metadata.price ? parseFloat(metadata.price) : null,
+        percentChange24h: metadata.percentChange24h ? parseFloat(metadata.percentChange24h) : null,
+        volume24h: metadata.volume24h ? parseFloat(metadata.volume24h) : null,
+        marketCap: metadata.marketCap ? parseFloat(metadata.marketCap) : null,
+        fdv: metadata.fdv ? parseFloat(metadata.fdv) : null,
+        liquidity: metadata.liquidity ? parseFloat(metadata.liquidity) : null,
+        priceHigh24h: metadata.priceHigh24h ? parseFloat(metadata.priceHigh24h) : null,
+        priceLow24h: metadata.priceLow24h ? parseFloat(metadata.priceLow24h) : null
+      };
+    } catch (error) {
+      console.error(`[CEXTokenFilter] Error getting Binance Alpha info for ${symbol}: ${error.message}`);
+      return null;
+    }
   }
 }
 

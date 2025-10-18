@@ -37,6 +37,34 @@ class TelegramNotifier {
   }
 
   /**
+   * Get DEX screener link based on chain and contract address
+   * @param {string} chainName - Chain name from Binance Alpha
+   * @param {string} contractAddress - Token contract address
+   * @returns {string|null} DEX screener URL
+   */
+  getDexScreenerLink(chainName, contractAddress) {
+    if (!chainName || !contractAddress) return null;
+
+    // Map Binance Alpha chain names to DEXScreener chain identifiers
+    const chainMap = {
+      'BSC': 'bsc',
+      'Ethereum': 'ethereum',
+      'Base': 'base',
+      'Solana': 'solana',
+      'Arbitrum': 'arbitrum',
+      'Polygon': 'polygon',
+      'Avalanche': 'avalanche',
+      'Optimism': 'optimism',
+      'Sui': 'sui'
+    };
+
+    const dexChain = chainMap[chainName];
+    if (!dexChain) return null;
+
+    return `https://dexscreener.com/${dexChain}/${contractAddress}`;
+  }
+
+  /**
    * Send a message to Telegram
    * @param {string} message - Message to send
    * @param {Object} options - Additional options
@@ -78,12 +106,14 @@ class TelegramNotifier {
 
     // Check if token is listed on exchanges (Binance Alpha, Upbit, Bithumb)
     let exchangeListings = [];
-    let cexMetadata = {};
+    let binanceAlphaInfo = null;
     if (this.cexFilter) {
       try {
         const result = await this.cexFilter.getTokenExchanges(symbol);
         exchangeListings = result.exchanges;
-        cexMetadata = result.metadata;
+
+        // Get detailed Binance Alpha info
+        binanceAlphaInfo = await this.cexFilter.getBinanceAlphaInfo(symbol);
       } catch (error) {
         console.error(`[Telegram] Failed to check CEX listings for ${symbol}:`, error.message);
       }
@@ -95,23 +125,17 @@ class TelegramNotifier {
     const favoriteTag = isFavorite ? ' *[⭐ FAVORITE]*' : '';
     const exchangeTag = exchangeListings.length > 0 ? ` *[🟡 ${exchangeListings.join(', ')}]*` : '';
 
-    // Format Binance Alpha listing time if available
+    // Format Binance Alpha listing date
     let binanceListingSection = '';
-    if (cexMetadata.binanceAlpha && cexMetadata.binanceAlpha.listingTime) {
-      const listingDate = new Date(cexMetadata.binanceAlpha.listingTime);
-      // Convert to UTC+7 (Bangkok timezone)
-      const utc7Date = new Date(listingDate.getTime() + (7 * 60 * 60 * 1000));
-      const formattedDate = utc7Date.toLocaleString('en-US', {
-        timeZone: 'Asia/Bangkok',
-        year: 'numeric',
-        month: '2-digit',
-        day: '2-digit',
-        hour: '2-digit',
-        minute: '2-digit',
-        second: '2-digit',
-        hour12: false
-      });
-      binanceListingSection = `\n🟡 *Binance Alpha Listing:* ${formattedDate} (UTC+7)`;
+    let dexScreenerLink = null;
+    if (binanceAlphaInfo) {
+      // Get DEX screener link
+      dexScreenerLink = this.getDexScreenerLink(binanceAlphaInfo.chainName, binanceAlphaInfo.contractAddress);
+
+      // Only show listing date
+      if (binanceAlphaInfo.listingDate) {
+        binanceListingSection = `\n🟡 *Binance Alpha Listing:* ${binanceAlphaInfo.listingDate} (UTC+7)`;
+      }
     }
 
     // Generate Gate.io trading links
@@ -119,6 +143,11 @@ class TelegramNotifier {
     const gateSymbol = symbol.replace('/', '_');
     const gateSpotLink = `https://www.gate.io/trade/${gateSymbol}`;
     const gatePerpsLink = `https://www.gate.io/futures/USDT/${gateSymbol}`;
+
+    // Generate Kucoin spot link
+    // Convert symbol format: BTC/USDT -> BTC-USDT
+    const kucoinSymbol = symbol.replace('/', '-');
+    const kucoinSpotLink = `https://www.kucoin.com/trade/${kucoinSymbol}`;
 
     // Format OI data if available (handle both null and undefined)
     let oiSection = '';
@@ -166,6 +195,17 @@ ${oiEmoji} *Open Interest (OI) - ${this.getTimeframeLabel(this.timeframe)} Candl
 `;
     }
 
+    // Build links section
+    let linksSection = `
+🔗 *CEX Trading:*
+• Gate: [Spot](${gateSpotLink}) | [Futures](${gatePerpsLink})
+• Kucoin: [Spot](${kucoinSpotLink})`;
+
+    // Add DEX screener link if available
+    if (dexScreenerLink) {
+      linksSection += `\n\n🔗 *DEX Charts:*\n• [DEXScreener](${dexScreenerLink})`;
+    }
+
     const message = `
 ${emoji} *VOLUME SPIKE ALERT!*${favoriteTag}${exchangeTag}
 
@@ -184,8 +224,7 @@ ${oiSection}${marketCapSection}
 *⚙️ Alert Conditions Met:*
 ✅ Volume spike: ≥${threshold}%
 ✅ Price change: >${this.config?.volumeSpike?.minPriceChangePercent || 1}%
-
-🔗 [Spot](${gateSpotLink}) | [Futures](${gatePerpsLink})
+${linksSection}
 
 ⏰ ${new Date().toLocaleString('en-US', { timeZone: 'Asia/Bangkok', hour12: false })} (UTC+7)
     `.trim();

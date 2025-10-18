@@ -113,7 +113,10 @@ async function main() {
       logger.info('Loading all tokens from Gate.io...');
       logger.info(`Filters: Quote=${config.tokenFilters.quoteAsset}, MinVolume=${config.tokenFilters.minVolume24h} USDT, Max=${config.tokenFilters.maxTokens}`);
 
-      const tokenList = await gateTracker.getTokensWithVolume(config.tokenFilters);
+      const tokenList = await gateTracker.getTokensWithVolume({
+        ...config.tokenFilters,
+        favoriteTokens: config.favoriteTokens
+      });
 
       // Limit to top N tokens by volume
       const limitedList = tokenList.slice(0, config.tokenFilters.maxTokens);
@@ -121,6 +124,20 @@ async function main() {
 
       logger.info(`Found ${tokenList.length} tokens matching filters, tracking top ${tokensToTrack.length} by volume`);
       logger.info(`Tracking: ${limitedList.slice(0, 10).map(t => `${t.symbol} ($${(t.volume24h / 1000000).toFixed(1)}M)`).join(', ')}...`);
+
+      // Log favorite tokens that are in the tracking list
+      const favoriteTokensData = limitedList.filter(t =>
+        config.favoriteTokens.some(fav => t.symbol.startsWith(fav + '/'))
+      );
+
+      if (favoriteTokensData.length > 0) {
+        logger.info(`Found ${favoriteTokensData.length} favorite token(s) in tracking list:`);
+        favoriteTokensData.forEach(t => {
+          logger.info(`  - ${t.symbol}: $${(t.volume24h / 1000000).toFixed(2)}M volume`);
+        });
+      } else {
+        logger.warn(`No favorite tokens found in tracking list (looking for: ${config.favoriteTokens.join(', ')})`);
+      }
     } else {
       tokensToTrack = config.tokens;
       logger.info(`Tracking specific tokens: ${tokensToTrack.join(', ')}`);

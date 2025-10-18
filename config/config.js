@@ -27,7 +27,7 @@ module.exports = {
   // Token filters (when tracking all tokens)
   tokenFilters: {
     quoteAsset: 'USDT', // Only track pairs with this quote asset
-    minVolume24h: parseFloat(process.env.MIN_VOLUME_24H) || 1000000, // Minimum 24h volume in USDT (default $1M)
+    minVolume24h: parseFloat(process.env.MIN_VOLUME_24H), // Minimum 24h volume in USDT (default $1M)
     maxTokens: parseInt(process.env.MAX_TOKENS) || 50, // Maximum number of tokens to track
     excludeTokens: ['BEAR', 'BULL', '3L', '3S', '5L', '5S'], // Exclude leveraged tokens (patterns in symbol)
   },
@@ -37,7 +37,9 @@ module.exports = {
     // Add specific tokens to ignore (exact symbol match)
     // 'SCAM/USDT',
     // 'TEST/USDT',
-    'XAUT/USDT'
+    'XAUT/USDT',
+    'FLK/USDT',
+    'MEME/USDT'
   ],
 
   // Ignore patterns - tokens matching these patterns will be ignored
@@ -49,9 +51,10 @@ module.exports = {
   ],
 
   // Favorite tokens list - tokens in this list will have special marking in Telegram alerts
-  // These are Binance Alpha exclusive tokens (not on Upbit or Bithumb)
+  // These are Binance Alpha exclusive tokens (on Binance Alpha but NOT on Upbit or Bithumb)
+  // The bot will ONLY track and alert for tokens that are Binance Alpha exclusive
   favoriteTokens: [
-   'COAI','U', 
+    'U', 'RECALL', 'ENSO', 'CUDIS'
   ],
 
   // Bot settings

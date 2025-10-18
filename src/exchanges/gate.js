@@ -230,10 +230,16 @@ class GateTracker {
           }
         }
 
-        // Filter by minimum 24h volume
+        // Filter by minimum 24h volume (skip for favorite tokens)
         if (filters.minVolume24h && tickers[symbol]) {
           const volume24h = tickers[symbol].quoteVolume || 0;
-          if (volume24h < filters.minVolume24h) {
+
+          // Check if token is in favorite list (bypass volume filter)
+          const baseToken = market.base; // Extract base token (e.g., 'BTC' from 'BTC/USDT')
+          const isFavorite = filters.favoriteTokens && filters.favoriteTokens.includes(baseToken);
+
+          // Skip volume filter for favorite tokens
+          if (!isFavorite && volume24h < filters.minVolume24h) {
             return false;
           }
         }
@@ -281,7 +287,13 @@ class GateTracker {
         }
 
         const volume24h = ticker?.quoteVolume || 0;
-        if (filters.minVolume24h && volume24h < filters.minVolume24h) continue;
+
+        // Check if token is in favorite list (bypass volume filter)
+        const baseToken = market.base; // Extract base token (e.g., 'BTC' from 'BTC/USDT')
+        const isFavorite = filters.favoriteTokens && filters.favoriteTokens.includes(baseToken);
+
+        // Skip volume filter for favorite tokens
+        if (!isFavorite && filters.minVolume24h && volume24h < filters.minVolume24h) continue;
 
         tokens.push({
           symbol: symbol,
@@ -296,6 +308,34 @@ class GateTracker {
       return tokens;
     } catch (error) {
       throw new Error(`${this.name} - Error fetching tokens with volume: ${error.message}`);
+    }
+  }
+
+  /**
+   * Check if a trading pair has futures on Gate.io
+   * @param {string} symbol - Trading pair (e.g., 'BTC/USDT')
+   * @returns {Promise<boolean>} True if futures market exists
+   */
+  async hasFutures(symbol) {
+    try {
+      // Load all markets including futures
+      const markets = await this.exchange.loadMarkets();
+
+      // Convert spot symbol to futures symbol format (e.g., BTC/USDT -> BTC/USDT:USDT)
+      const futuresSymbol = symbol.includes(':') ? symbol : `${symbol}:USDT`;
+
+      // Check if futures market exists and is active
+      const futuresMarket = markets[futuresSymbol];
+
+      if (!futuresMarket) {
+        return false;
+      }
+
+      // Verify it's a futures/swap market and is active
+      return (futuresMarket.type === 'swap' || futuresMarket.type === 'future') && futuresMarket.active;
+    } catch (error) {
+      console.error(`${this.name} - Error checking futures for ${symbol}: ${error.message}`);
+      return false;
     }
   }
 
