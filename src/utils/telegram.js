@@ -8,11 +8,98 @@ class TelegramNotifier {
     this.timeframe = config.timeframe; // Store timeframe for dynamic labels
 
     if (this.enabled) {
-      this.bot = new TelegramBot(config.botToken, { polling: false });
+      this.bot = new TelegramBot(config.botToken, { polling: true });
       this.chatId = config.chatId;
+
+      // Setup command handlers
+      this.setupCommandHandlers();
     } else {
       console.log('Telegram notifications disabled - missing botToken or chatId');
     }
+  }
+
+  /**
+   * Setup Telegram bot command handlers
+   */
+  setupCommandHandlers() {
+    // Listen for /list_alpha command - show all Binance Alpha tokens
+    this.bot.onText(/\/list_alpha(?:\s+(\d+))?/, async (msg, match) => {
+      const chatId = msg.chat.id;
+      const limit = match[1] ? parseInt(match[1]) : 20;
+
+      try {
+        await this.handleListAllAlphaTokens(chatId, limit);
+      } catch (error) {
+        console.error('Error handling list_alpha command:', error);
+        await this.bot.sendMessage(chatId, `❌ Error: ${error.message}`);
+      }
+    });
+
+    // Listen for /list_XX commands (e.g., /list_10 for October)
+    this.bot.onText(/\/list_(\d{1,2})/, async (msg, match) => {
+      const chatId = msg.chat.id;
+      const month = parseInt(match[1]);
+
+      if (month < 1 || month > 12) {
+        await this.bot.sendMessage(chatId, '❌ Invalid month! Please use a number between 1 and 12 (e.g., /list_10 for October)');
+        return;
+      }
+
+      try {
+        await this.handleListTokensByMonth(chatId, month);
+      } catch (error) {
+        console.error('Error handling list command:', error);
+        await this.bot.sendMessage(chatId, `❌ Error: ${error.message}`);
+      }
+    });
+
+    // Listen for /list_fav command - show favorite tokens
+    this.bot.onText(/\/list_fav/, async (msg) => {
+      const chatId = msg.chat.id;
+      try {
+        await this.handleListFavorites(chatId);
+      } catch (error) {
+        console.error('Error handling list_fav command:', error);
+        await this.bot.sendMessage(chatId, `❌ Error: ${error.message}`);
+      }
+    });
+
+    // Listen for /add command - add token to favorites
+    this.bot.onText(/\/add (.+)/, async (msg, match) => {
+      const chatId = msg.chat.id;
+      const token = match[1].trim().toUpperCase();
+      try {
+        await this.handleAddFavorite(chatId, token);
+      } catch (error) {
+        console.error('Error handling add command:', error);
+        await this.bot.sendMessage(chatId, `❌ Error: ${error.message}`);
+      }
+    });
+
+    // Listen for /remove command - remove token from favorites
+    this.bot.onText(/\/remove (.+)/, async (msg, match) => {
+      const chatId = msg.chat.id;
+      const token = match[1].trim().toUpperCase();
+      try {
+        await this.handleRemoveFavorite(chatId, token);
+      } catch (error) {
+        console.error('Error handling remove command:', error);
+        await this.bot.sendMessage(chatId, `❌ Error: ${error.message}`);
+      }
+    });
+
+    // Handle callback queries from inline buttons
+    this.bot.on('callback_query', async (query) => {
+      try {
+        await this.handleCallbackQuery(query);
+      } catch (error) {
+        console.error('Error handling callback query:', error);
+        await this.bot.answerCallbackQuery(query.id, {
+          text: `❌ Error: ${error.message}`,
+          show_alert: true
+        });
+      }
+    });
   }
 
   /**
@@ -65,6 +152,31 @@ class TelegramNotifier {
   }
 
   /**
+   * Get blockchain explorer link based on chain and contract address
+   * @param {string} chainName - Chain name from Binance Alpha
+   * @param {string} contractAddress - Token contract address
+   * @returns {string|null} Blockchain explorer URL
+   */
+  getBlockchainExplorerLink(chainName, contractAddress) {
+    if (!chainName || !contractAddress) return null;
+
+    // Map chain names to their blockchain explorers
+    const explorerMap = {
+      'BSC': `https://bscscan.com/token/${contractAddress}`,
+      'Ethereum': `https://etherscan.io/token/${contractAddress}`,
+      'Base': `https://basescan.org/token/${contractAddress}`,
+      'Solana': `https://solscan.io/token/${contractAddress}`,
+      'Arbitrum': `https://arbiscan.io/token/${contractAddress}`,
+      'Polygon': `https://polygonscan.com/token/${contractAddress}`,
+      'Avalanche': `https://snowtrace.io/token/${contractAddress}`,
+      'Optimism': `https://optimistic.etherscan.io/token/${contractAddress}`,
+      'Sui': `https://suiscan.xyz/mainnet/object/${contractAddress}`
+    };
+
+    return explorerMap[chainName] || null;
+  }
+
+  /**
    * Send a message to Telegram
    * @param {string} message - Message to send
    * @param {Object} options - Additional options
@@ -101,7 +213,9 @@ class TelegramNotifier {
       comparison,
       threshold,
       marketCap,
-      isFavorite
+      isFavorite,
+      indicators,
+      fundingRate
     } = alertData;
 
     // Check if token is listed on exchanges (Binance Alpha, Upbit, Bithumb)
@@ -149,41 +263,7 @@ class TelegramNotifier {
     const kucoinSymbol = symbol.replace('/', '-');
     const kucoinSpotLink = `https://www.kucoin.com/trade/${kucoinSymbol}`;
 
-    // Format OI data if available (handle both null and undefined)
-    let oiSection = '';
-    const hasCurrentOI = current.openInterest != null;
-    const hasPreviousOI = previous.openInterest != null;
-    const hasOIChange = comparison.oiChangePercent != null;
-
-    // Debug logging
-    console.log(`[Telegram] ${symbol} OI Debug:`, {
-      currentOI: current.openInterest,
-      previousOI: previous.openInterest,
-      oiChangePercent: comparison.oiChangePercent,
-      hasCurrentOI,
-      hasPreviousOI,
-      hasOIChange
-    });
-
-    if (hasCurrentOI || hasPreviousOI) {
-      if (hasCurrentOI && hasPreviousOI && hasOIChange) {
-        // Both OI values available - show comparison
-        const oiEmoji = comparison.oiChangePercent > 0 ? '📈' : '📉';
-        oiSection = `
-${oiEmoji} *Open Interest (OI) - ${this.getTimeframeLabel(this.timeframe)} Candles:*
-• Previous OI (Candle 1): ${previous.openInterest.toLocaleString('en-US', { minimumFractionDigits: 0, maximumFractionDigits: 0 })} contracts
-• Current OI (Candle 2): ${current.openInterest.toLocaleString('en-US', { minimumFractionDigits: 0, maximumFractionDigits: 0 })} contracts
-• Change: *${comparison.oiChangePercent >= 0 ? '+' : ''}${comparison.oiChangePercent.toFixed(2)}%*
-`;
-      } else if (hasCurrentOI) {
-        // Only current OI available
-        oiSection = `
-📊 *Open Interest (OI) - Current ${this.getTimeframeLabel(this.timeframe)}:*
-• Current OI (Candle 2): ${current.openInterest.toLocaleString('en-US', { minimumFractionDigits: 0, maximumFractionDigits: 0 })} contracts
-• Previous OI will be available in next alert
-`;
-      }
-    }
+    // OI section removed as per user request
 
     // Format market cap if available
     let marketCapSection = '';
@@ -194,6 +274,8 @@ ${oiEmoji} *Open Interest (OI) - ${this.getTimeframeLabel(this.timeframe)} Candl
 • $${marketCapBillions.toFixed(2)}B
 `;
     }
+
+    // Technical indicators section removed as per user request
 
     // Build links section
     let linksSection = `
@@ -220,10 +302,7 @@ ${priceEmoji} *Price Change:*
 • Previous: $${previous.close?.toFixed(6)}
 • Current: $${current.close?.toFixed(6)}
 • Change: *${comparison.priceChangePercent >= 0 ? '+' : ''}${comparison.priceChangePercent?.toFixed(2)}%*
-${oiSection}${marketCapSection}
-*⚙️ Alert Conditions Met:*
-✅ Volume spike: ≥${threshold}%
-✅ Price change: >${this.config?.volumeSpike?.minPriceChangePercent || 1}%
+${marketCapSection}
 ${linksSection}
 
 ⏰ ${new Date().toLocaleString('en-US', { timeZone: 'Asia/Bangkok', hour12: false })} (UTC+7)
@@ -264,6 +343,1250 @@ ${status}
     `.trim();
 
     return await this.sendMessage(message);
+  }
+
+  /**
+   * Handle /list_alpha command to show all Binance Alpha tokens
+   * @param {number} chatId - Telegram chat ID
+   * @param {number} limit - Number of tokens to show (default 20)
+   */
+  async handleListAllAlphaTokens(chatId, limit = 20) {
+    if (!this.cexFilter) {
+      await this.bot.sendMessage(chatId, '❌ CEX filter not available');
+      return;
+    }
+
+    // Send "processing" message
+    const processingMsg = await this.bot.sendMessage(chatId, `🔍 Fetching all Binance Alpha tokens...`);
+
+    // Ensure cache is fresh
+    await this.cexFilter.ensureFreshCache('binance');
+
+    // Get all Binance Alpha tokens
+    const allTokens = Array.from(this.cexFilter.caches.binance);
+
+    // Get token details with metadata
+    const tokenList = [];
+    for (const symbol of allTokens) {
+      const metadata = this.cexFilter.metadata.binance.get(symbol);
+      if (metadata) {
+        tokenList.push({
+          symbol: symbol,
+          name: metadata.fullName || symbol,
+          listingDate: metadata.listingDate || null,
+          chainName: metadata.chainName || null,
+          contractAddress: metadata.contractAddress || null,
+          price: null,
+          percentChange24h: null,
+          marketCap: null,
+          volume24h: null
+        });
+      } else {
+        tokenList.push({
+          symbol: symbol,
+          name: symbol,
+          listingDate: null,
+          chainName: null,
+          contractAddress: null,
+          price: null,
+          percentChange24h: null,
+          marketCap: null,
+          volume24h: null
+        });
+      }
+    }
+
+    // Sort by symbol
+    tokenList.sort((a, b) => a.symbol.localeCompare(b.symbol));
+
+    // Delete processing message
+    await this.bot.deleteMessage(chatId, processingMsg.message_id);
+
+    if (tokenList.length === 0) {
+      await this.bot.sendMessage(chatId, '❌ No Binance Alpha tokens found');
+      return;
+    }
+
+    // Show only first X tokens with buttons
+    await this.sendAlphaTokensWithButtons(chatId, tokenList, limit);
+  }
+
+  /**
+   * Send Binance Alpha tokens list with interactive buttons
+   * @param {number} chatId - Telegram chat ID
+   * @param {Array} allTokens - All tokens
+   * @param {number} limit - Number to display
+   */
+  async sendAlphaTokensWithButtons(chatId, allTokens, limit = 20) {
+    let message = `🌟 *Binance Alpha Tokens*\n\n`;
+    message += `Total: *${allTokens.length}* token(s)\n`;
+    message += `Showing: *${Math.min(limit, allTokens.length)}* token(s)\n`;
+    message += `Click a button to view token details\n\n`;
+    message += `⏰ ${new Date().toLocaleString('en-US', { timeZone: 'Asia/Bangkok', hour12: false })} (UTC+7)`;
+
+    // Create inline keyboard buttons
+    const buttons = [];
+
+    // Get first X tokens
+    const displayTokens = allTokens.slice(0, limit);
+
+    // Split into rows of 4 buttons each
+    for (let i = 0; i < displayTokens.length; i += 4) {
+      const rowButtons = [];
+      for (let j = 0; j < 4 && (i + j) < displayTokens.length; j++) {
+        const token = displayTokens[i + j];
+        rowButtons.push({
+          text: `${i + j + 1}. ${token.symbol}`,
+          callback_data: `alpha_${i + j}`
+        });
+      }
+      buttons.push(rowButtons);
+    }
+
+    // More button (if there are more tokens)
+    if (allTokens.length > limit) {
+      buttons.push([{
+        text: `📋 Show More (${allTokens.length - limit} remaining)`,
+        callback_data: `alpha_more_${limit}`
+      }]);
+    }
+
+    // Store tokens in memory for callback
+    this.alphaTokensCache = allTokens;
+
+    await this.bot.sendMessage(chatId, message, {
+      parse_mode: 'Markdown',
+      disable_web_page_preview: true,
+      reply_markup: {
+        inline_keyboard: buttons
+      }
+    });
+  }
+
+  /**
+   * Handle /list_XX command to show tokens listed in a specific month
+   * @param {number} chatId - Telegram chat ID
+   * @param {number} month - Month number (1-12)
+   */
+  async handleListTokensByMonth(chatId, month) {
+    if (!this.cexFilter) {
+      await this.bot.sendMessage(chatId, '❌ CEX filter not available');
+      return;
+    }
+
+    // Send "processing" message
+    const processingMsg = await this.bot.sendMessage(chatId, `🔍 Fetching Binance Alpha tokens listed in month ${month}...`);
+
+    // Get tokens for the specified month
+    const currentYear = new Date().getFullYear();
+    const tokens = await this.cexFilter.getTokensByListingMonth(month, currentYear);
+
+    // Delete processing message
+    await this.bot.deleteMessage(chatId, processingMsg.message_id);
+
+    if (tokens.length === 0) {
+      await this.bot.sendMessage(chatId, `❌ No tokens found for month ${month}/${currentYear}`);
+      return;
+    }
+
+    // Show only first 5 tokens with buttons
+    await this.sendTokensWithButtons(chatId, month, currentYear, tokens);
+  }
+
+  /**
+   * Send tokens list with interactive buttons
+   * @param {number} chatId - Telegram chat ID
+   * @param {number} month - Month number
+   * @param {number} year - Year
+   * @param {Array} allTokens - All tokens for the month
+   */
+  async sendTokensWithButtons(chatId, month, year, allTokens) {
+    const monthNames = ['January', 'February', 'March', 'April', 'May', 'June',
+      'July', 'August', 'September', 'October', 'November', 'December'];
+    const monthName = monthNames[month - 1];
+
+    // Simple message with just the count
+    let message = `📊 *Binance Alpha Listings - ${monthName} ${year}*\n\n`;
+    message += `Found *${allTokens.length}* token(s)\n`;
+    message += `Click a button to view token details\n\n`;
+    message += `⏰ ${new Date().toLocaleString('en-US', { timeZone: 'Asia/Bangkok', hour12: false })} (UTC+7)`;
+
+    // Create inline keyboard buttons
+    const buttons = [];
+
+    // Get first 20 tokens
+    const displayTokens = allTokens.slice(0, 20);
+
+    // Split into 4 rows of 5 buttons each
+    for (let row = 0; row < 4; row++) {
+      const rowButtons = [];
+      for (let col = 0; col < 5; col++) {
+        const index = row * 5 + col;
+        if (index < displayTokens.length) {
+          const token = displayTokens[index];
+          rowButtons.push({
+            text: `${index + 1}. ${token.symbol}`,
+            callback_data: `token_${month}_${index}`
+          });
+        }
+      }
+      if (rowButtons.length > 0) {
+        buttons.push(rowButtons);
+      }
+    }
+
+    // More button (if there are more than 20 tokens)
+    if (allTokens.length > 20) {
+      buttons.push([{
+        text: `📋 More (${allTokens.length - 20} remaining)`,
+        callback_data: `more_${month}_20`
+      }]);
+    }
+
+    await this.bot.sendMessage(chatId, message, {
+      parse_mode: 'Markdown',
+      disable_web_page_preview: true,
+      reply_markup: {
+        inline_keyboard: buttons
+      }
+    });
+  }
+
+  /**
+   * Format token information for display
+   * @param {Object} token - Token object
+   * @param {number} number - Token number
+   * @returns {string} Formatted token info
+   */
+  formatTokenInfo(token, number) {
+    let info = `*${number}. ${token.symbol || token.name}*\n`;
+
+    if (token.name && token.symbol !== token.name) {
+      info += `   Name: ${token.name}\n`;
+    }
+
+    if (token.chainName) {
+      info += `   Chain: ${token.chainName}\n`;
+    }
+
+    if (token.listingDate) {
+      info += `   Listed: ${token.listingDate} (UTC+7)\n`;
+    }
+
+    if (token.price !== null) {
+      info += `   Price: $${token.price.toFixed(8)}\n`;
+    }
+
+    if (token.percentChange24h !== null) {
+      const emoji = token.percentChange24h >= 0 ? '📈' : '📉';
+      info += `   24h Change: ${emoji} ${token.percentChange24h >= 0 ? '+' : ''}${token.percentChange24h.toFixed(2)}%\n`;
+    }
+
+    if (token.marketCap !== null && token.marketCap > 0) {
+      const mcInMillions = token.marketCap / 1_000_000;
+      info += `   Market Cap: $${mcInMillions.toFixed(2)}M\n`;
+    }
+
+    if (token.volume24h !== null && token.volume24h > 0) {
+      const volInMillions = token.volume24h / 1_000_000;
+      info += `   24h Volume: $${volInMillions.toFixed(2)}M\n`;
+    }
+
+    info += '\n';
+    return info;
+  }
+
+  /**
+   * Handle callback queries from inline buttons
+   * @param {Object} query - Callback query object
+   */
+  async handleCallbackQuery(query) {
+    const chatId = query.message.chat.id;
+    const data = query.data;
+
+    // Parse callback data
+    if (data.startsWith('alpha_more_')) {
+      // Show more alpha tokens: alpha_more_CURRENT_LIMIT
+      const parts = data.split('_');
+      const currentLimit = parseInt(parts[2]);
+      const newLimit = currentLimit + 20;
+
+      if (this.alphaTokensCache) {
+        await this.bot.deleteMessage(chatId, query.message.message_id);
+        await this.sendAlphaTokensWithButtons(chatId, this.alphaTokensCache, newLimit);
+      }
+      await this.bot.answerCallbackQuery(query.id);
+
+    } else if (data.startsWith('fav_')) {
+      // Favorite token detail view: fav_INDEX
+      const parts = data.split('_');
+      const tokenIndex = parseInt(parts[1]);
+
+      if (this.favoritesCache && tokenIndex < this.favoritesCache.length) {
+        await this.showFavoriteTokenDetail(chatId, query.message.message_id, tokenIndex);
+      }
+      await this.bot.answerCallbackQuery(query.id);
+
+    } else if (data.startsWith('alpha_')) {
+      // Alpha token detail view: alpha_INDEX
+      const parts = data.split('_');
+      const tokenIndex = parseInt(parts[1]);
+
+      if (this.alphaTokensCache && tokenIndex < this.alphaTokensCache.length) {
+        await this.showAlphaTokenDetail(chatId, query.message.message_id, tokenIndex);
+      }
+      await this.bot.answerCallbackQuery(query.id);
+
+    } else if (data.startsWith('token_')) {
+      // Token detail view: token_MONTH_INDEX
+      const parts = data.split('_');
+      const month = parseInt(parts[1]);
+      const tokenIndex = parseInt(parts[2]);
+
+      await this.showTokenDetail(chatId, query.message.message_id, month, tokenIndex);
+      await this.bot.answerCallbackQuery(query.id);
+
+    } else if (data.startsWith('more_')) {
+      // Show more tokens: more_MONTH_OFFSET
+      const parts = data.split('_');
+      const month = parseInt(parts[1]);
+      const offset = parseInt(parts[2]);
+
+      await this.showMoreTokens(chatId, query.message.message_id, month, offset);
+      await this.bot.answerCallbackQuery(query.id);
+
+    } else if (data === 'back_fav') {
+      // Go back to favorites list
+      if (this.favoritesCache) {
+        await this.bot.deleteMessage(chatId, query.message.message_id);
+        await this.sendFavoritesWithButtons(chatId, this.favoritesCache);
+      }
+      await this.bot.answerCallbackQuery(query.id);
+
+    } else if (data === 'back_alpha') {
+      // Go back to alpha list
+      if (this.alphaTokensCache) {
+        await this.bot.deleteMessage(chatId, query.message.message_id);
+        await this.sendAlphaTokensWithButtons(chatId, this.alphaTokensCache, 20);
+      }
+      await this.bot.answerCallbackQuery(query.id);
+
+    } else if (data.startsWith('back_')) {
+      // Go back to main list: back_MONTH
+      const parts = data.split('_');
+      const month = parseInt(parts[1]);
+
+      const currentYear = new Date().getFullYear();
+      const tokens = await this.cexFilter.getTokensByListingMonth(month, currentYear);
+
+      await this.bot.deleteMessage(chatId, query.message.message_id);
+      await this.sendTokensWithButtons(chatId, month, currentYear, tokens);
+      await this.bot.answerCallbackQuery(query.id);
+    }
+  }
+
+  /**
+   * Show detailed information for an Alpha token
+   * @param {number} chatId - Chat ID
+   * @param {number} messageId - Message ID to edit
+   * @param {number} tokenIndex - Token index in the alpha cache
+   */
+  async showAlphaTokenDetail(chatId, messageId, tokenIndex) {
+    if (!this.alphaTokensCache || tokenIndex >= this.alphaTokensCache.length) {
+      return;
+    }
+
+    const token = this.alphaTokensCache[tokenIndex];
+
+    let message = `🌟 *Binance Alpha Token Details*\n\n`;
+    message += `*${token.symbol || token.name}*\n\n`;
+
+    if (token.name && token.symbol !== token.name) {
+      message += `📝 *Name:* ${token.name}\n`;
+    }
+
+    if (token.chainName) {
+      message += `⛓️ *Chain:* ${token.chainName}\n`;
+    }
+
+    if (token.listingDate) {
+      message += `📅 *Listed:* ${token.listingDate} (UTC+7)\n`;
+    }
+
+    // Fetch exchange data
+    message += `\n🔄 *Fetching live data...*`;
+
+    // Send initial message
+    await this.bot.editMessageText(message, {
+      chat_id: chatId,
+      message_id: messageId,
+      parse_mode: 'Markdown',
+      disable_web_page_preview: true
+    });
+
+    const exchangeData = await this.fetchExchangeData(token.symbol);
+
+    // Add futures data
+    let futuresSection = '\n\n📊 *Futures Markets:*\n';
+    let hasFuturesData = false;
+
+    if (exchangeData.gate && exchangeData.gate.openInterest) {
+      hasFuturesData = true;
+      futuresSection += `\n*Gate.io Futures:*\n`;
+      futuresSection += `  📦 OI: ${exchangeData.gate.openInterest.toLocaleString('en-US', { minimumFractionDigits: 0, maximumFractionDigits: 0 })} contracts\n`;
+      if (exchangeData.gate.fundingRate !== null) {
+        const emoji = exchangeData.gate.fundingRate >= 0 ? '📈' : '📉';
+        futuresSection += `  ${emoji} Funding: ${exchangeData.gate.fundingRate >= 0 ? '+' : ''}${exchangeData.gate.fundingRate.toFixed(4)}%\n`;
+      }
+    }
+
+    if (exchangeData.binance && exchangeData.binance.openInterest) {
+      hasFuturesData = true;
+      futuresSection += `\n*Binance Futures:*\n`;
+      futuresSection += `  📦 OI: ${exchangeData.binance.openInterest.toLocaleString('en-US', { minimumFractionDigits: 0, maximumFractionDigits: 0 })} contracts\n`;
+      if (exchangeData.binance.fundingRate !== null) {
+        const emoji = exchangeData.binance.fundingRate >= 0 ? '📈' : '📉';
+        futuresSection += `  ${emoji} Funding: ${exchangeData.binance.fundingRate >= 0 ? '+' : ''}${exchangeData.binance.fundingRate.toFixed(4)}%\n`;
+      }
+    }
+
+    if (exchangeData.bybit && exchangeData.bybit.openInterest) {
+      hasFuturesData = true;
+      futuresSection += `\n*Bybit Futures:*\n`;
+      futuresSection += `  📦 OI: ${exchangeData.bybit.openInterest.toLocaleString('en-US', { minimumFractionDigits: 0, maximumFractionDigits: 0 })} contracts\n`;
+      if (exchangeData.bybit.fundingRate !== null) {
+        const emoji = exchangeData.bybit.fundingRate >= 0 ? '📈' : '📉';
+        futuresSection += `  ${emoji} Funding: ${exchangeData.bybit.fundingRate >= 0 ? '+' : ''}${exchangeData.bybit.fundingRate.toFixed(4)}%\n`;
+      }
+    }
+
+    if (!hasFuturesData) {
+      futuresSection += `\n_No futures markets available_\n`;
+    }
+
+    // Rebuild message
+    message = `🌟 *Binance Alpha Token Details*\n\n`;
+    message += `*${token.symbol || token.name}*\n\n`;
+
+    if (token.name && token.symbol !== token.name) {
+      message += `📝 *Name:* ${token.name}\n`;
+    }
+
+    if (token.chainName) {
+      message += `⛓️ *Chain:* ${token.chainName}\n`;
+    }
+
+    if (token.listingDate) {
+      message += `📅 *Listed:* ${token.listingDate} (UTC+7)\n`;
+    }
+
+    message += futuresSection;
+
+    // Add contract address with explorer link
+    if (token.contractAddress) {
+      const explorerLink = this.getBlockchainExplorerLink(token.chainName, token.contractAddress);
+      if (explorerLink) {
+        message += `\n📄 *Contract:* [${token.contractAddress.substring(0, 10)}...${token.contractAddress.substring(token.contractAddress.length - 8)}](${explorerLink})\n`;
+      } else {
+        message += `\n📄 *Contract:* \`${token.contractAddress}\`\n`;
+      }
+    }
+
+    // Add trading links
+    const links = [];
+
+    // Gate Spot link
+    const gateSpotSymbol = `${token.symbol}_USDT`;
+    const gateSpotLink = `https://www.gate.io/trade/${gateSpotSymbol}`;
+    links.push(`[Gate Spot](${gateSpotLink})`);
+
+    // Gate Futures link
+    if (hasFuturesData && exchangeData.gate) {
+      const gateFuturesLink = `https://www.gate.io/futures_trade/USDT/${token.symbol}_USDT`;
+      links.push(`[Gate Futures](${gateFuturesLink})`);
+    }
+
+    if (links.length > 0) {
+      message += `\n🔗 *Trading:* ${links.join(' | ')}\n`;
+    }
+
+    message += `\n⏰ ${new Date().toLocaleString('en-US', { timeZone: 'Asia/Bangkok', hour12: false })} (UTC+7)`;
+
+    // Back button
+    const keyboard = {
+      inline_keyboard: [[
+        { text: '← Back to List', callback_data: 'back_alpha' }
+      ]]
+    };
+
+    await this.bot.editMessageText(message, {
+      chat_id: chatId,
+      message_id: messageId,
+      parse_mode: 'Markdown',
+      disable_web_page_preview: true,
+      reply_markup: keyboard
+    });
+  }
+
+  /**
+   * Show detailed information for a favorite token
+   * @param {number} chatId - Chat ID
+   * @param {number} messageId - Message ID to edit
+   * @param {number} tokenIndex - Token index in the favorites cache
+   */
+  async showFavoriteTokenDetail(chatId, messageId, tokenIndex) {
+    if (!this.favoritesCache || tokenIndex >= this.favoritesCache.length) {
+      return;
+    }
+
+    const token = this.favoritesCache[tokenIndex];
+
+    let message = `⭐ *Favorite Token Details*\n\n`;
+    message += `*${token.symbol || token.name}*\n\n`;
+
+    if (token.name && token.symbol !== token.name) {
+      message += `📝 *Name:* ${token.name}\n`;
+    }
+
+    if (token.chainName) {
+      message += `⛓️ *Chain:* ${token.chainName}\n`;
+    }
+
+    if (token.listingDate) {
+      message += `📅 *Listed:* ${token.listingDate} (UTC+7)\n`;
+    }
+
+    // Fetch exchange data
+    message += `\n🔄 *Fetching live data...*`;
+
+    // Send initial message
+    await this.bot.editMessageText(message, {
+      chat_id: chatId,
+      message_id: messageId,
+      parse_mode: 'Markdown',
+      disable_web_page_preview: true
+    });
+
+    const exchangeData = await this.fetchExchangeData(token.symbol);
+
+    // Add futures data
+    let futuresSection = '\n\n📊 *Futures Markets:*\n';
+    let hasFuturesData = false;
+
+    if (exchangeData.gate && exchangeData.gate.openInterest) {
+      hasFuturesData = true;
+      futuresSection += `\n*Gate.io Futures:*\n`;
+      futuresSection += `  📦 OI: ${exchangeData.gate.openInterest.toLocaleString('en-US', { minimumFractionDigits: 0, maximumFractionDigits: 0 })} contracts\n`;
+      if (exchangeData.gate.fundingRate !== null) {
+        const emoji = exchangeData.gate.fundingRate >= 0 ? '📈' : '📉';
+        futuresSection += `  ${emoji} Funding: ${exchangeData.gate.fundingRate >= 0 ? '+' : ''}${exchangeData.gate.fundingRate.toFixed(4)}%\n`;
+      }
+    }
+
+    if (exchangeData.binance && exchangeData.binance.openInterest) {
+      hasFuturesData = true;
+      futuresSection += `\n*Binance Futures:*\n`;
+      futuresSection += `  📦 OI: ${exchangeData.binance.openInterest.toLocaleString('en-US', { minimumFractionDigits: 0, maximumFractionDigits: 0 })} contracts\n`;
+      if (exchangeData.binance.fundingRate !== null) {
+        const emoji = exchangeData.binance.fundingRate >= 0 ? '📈' : '📉';
+        futuresSection += `  ${emoji} Funding: ${exchangeData.binance.fundingRate >= 0 ? '+' : ''}${exchangeData.binance.fundingRate.toFixed(4)}%\n`;
+      }
+    }
+
+    if (exchangeData.bybit && exchangeData.bybit.openInterest) {
+      hasFuturesData = true;
+      futuresSection += `\n*Bybit Futures:*\n`;
+      futuresSection += `  📦 OI: ${exchangeData.bybit.openInterest.toLocaleString('en-US', { minimumFractionDigits: 0, maximumFractionDigits: 0 })} contracts\n`;
+      if (exchangeData.bybit.fundingRate !== null) {
+        const emoji = exchangeData.bybit.fundingRate >= 0 ? '📈' : '📉';
+        futuresSection += `  ${emoji} Funding: ${exchangeData.bybit.fundingRate >= 0 ? '+' : ''}${exchangeData.bybit.fundingRate.toFixed(4)}%\n`;
+      }
+    }
+
+    if (!hasFuturesData) {
+      futuresSection += `\n_No futures markets available_\n`;
+    }
+
+    // Rebuild message
+    message = `⭐ *Favorite Token Details*\n\n`;
+    message += `*${token.symbol || token.name}*\n\n`;
+
+    if (token.name && token.symbol !== token.name) {
+      message += `📝 *Name:* ${token.name}\n`;
+    }
+
+    if (token.chainName) {
+      message += `⛓️ *Chain:* ${token.chainName}\n`;
+    }
+
+    if (token.listingDate) {
+      message += `📅 *Listed:* ${token.listingDate} (UTC+7)\n`;
+    }
+
+    message += futuresSection;
+
+    // Add contract address with explorer link
+    if (token.contractAddress) {
+      const explorerLink = this.getBlockchainExplorerLink(token.chainName, token.contractAddress);
+      if (explorerLink) {
+        message += `\n📄 *Contract:* [${token.contractAddress.substring(0, 10)}...${token.contractAddress.substring(token.contractAddress.length - 8)}](${explorerLink})\n`;
+      } else {
+        message += `\n📄 *Contract:* \`${token.contractAddress}\`\n`;
+      }
+    }
+
+    // Add trading links
+    const links = [];
+
+    // Gate Spot link
+    const gateSpotSymbol = `${token.symbol}_USDT`;
+    const gateSpotLink = `https://www.gate.io/trade/${gateSpotSymbol}`;
+    links.push(`[Gate Spot](${gateSpotLink})`);
+
+    // Gate Futures link
+    if (hasFuturesData && exchangeData.gate) {
+      const gateFuturesLink = `https://www.gate.io/futures_trade/USDT/${token.symbol}_USDT`;
+      links.push(`[Gate Futures](${gateFuturesLink})`);
+    }
+
+    if (links.length > 0) {
+      message += `\n🔗 *Trading:* ${links.join(' | ')}\n`;
+    }
+
+    message += `\n💡 *Remove from favorites:* \`/remove ${token.symbol}\``;
+    message += `\n\n⏰ ${new Date().toLocaleString('en-US', { timeZone: 'Asia/Bangkok', hour12: false })} (UTC+7)`;
+
+    // Back button
+    const keyboard = {
+      inline_keyboard: [[
+        { text: '← Back to Favorites', callback_data: 'back_fav' }
+      ]]
+    };
+
+    await this.bot.editMessageText(message, {
+      chat_id: chatId,
+      message_id: messageId,
+      parse_mode: 'Markdown',
+      disable_web_page_preview: true,
+      reply_markup: keyboard
+    });
+  }
+
+  /**
+   * Fetch OI and Funding Rate data from exchanges
+   * @param {string} symbol - Token symbol
+   * @returns {Promise<Object>} Exchange data
+   */
+  async fetchExchangeData(symbol) {
+    const axios = require('axios');
+    const data = {
+      binance: null,
+      bybit: null,
+      gate: null
+    };
+
+    // Try Binance Futures
+    try {
+      const binanceSymbol = `${symbol}USDT`;
+      const [oiRes, fundingRes] = await Promise.all([
+        axios.get(`https://fapi.binance.com/fapi/v1/openInterest?symbol=${binanceSymbol}`).catch(() => null),
+        axios.get(`https://fapi.binance.com/fapi/v1/fundingRate?symbol=${binanceSymbol}&limit=2`).catch(() => null)
+      ]);
+
+      if (oiRes && oiRes.data) {
+        data.binance = {
+          openInterest: parseFloat(oiRes.data.openInterest),
+          fundingRate: fundingRes && fundingRes.data && fundingRes.data.length > 0
+            ? parseFloat(fundingRes.data[0].fundingRate) * 100
+            : null
+        };
+      }
+    } catch (error) {
+      console.log(`[Binance] No futures data for ${symbol}`);
+    }
+
+    // Try Bybit
+    try {
+      const bybitSymbol = `${symbol}USDT`;
+      const tickerRes = await axios.get(`https://api.bybit.com/v5/market/tickers?category=linear&symbol=${bybitSymbol}`).catch(() => null);
+
+      if (tickerRes && tickerRes.data && tickerRes.data.result && tickerRes.data.result.list && tickerRes.data.result.list.length > 0) {
+        const ticker = tickerRes.data.result.list[0];
+        data.bybit = {
+          openInterest: parseFloat(ticker.openInterest),
+          fundingRate: ticker.fundingRate ? parseFloat(ticker.fundingRate) * 100 : null
+        };
+      }
+    } catch (error) {
+      console.log(`[Bybit] No futures data for ${symbol}`);
+    }
+
+    // Try Gate.io
+    try {
+      const gateSymbol = `${symbol}_USDT`;
+      const contractRes = await axios.get(`https://api.gateio.ws/api/v4/futures/usdt/contracts/${gateSymbol}`).catch(() => null);
+
+      if (contractRes && contractRes.data) {
+        // Gate.io uses 'position_size' for Open Interest (in contracts)
+        // and 'funding_rate' for the funding rate (already in decimal, not percentage)
+        const openInterest = contractRes.data.position_size ? parseFloat(contractRes.data.position_size) : null;
+        const fundingRate = contractRes.data.funding_rate ? parseFloat(contractRes.data.funding_rate) * 100 : null;
+
+        data.gate = {
+          openInterest: openInterest,
+          fundingRate: fundingRate
+        };
+
+        console.log(`[Gate] ${symbol} - OI: ${openInterest}, Funding Rate: ${fundingRate?.toFixed(4)}%`);
+      }
+    } catch (error) {
+      console.log(`[Gate] No futures data for ${symbol}: ${error.message}`);
+    }
+
+    return data;
+  }
+
+  /**
+   * Show detailed information for a specific token
+   * @param {number} chatId - Chat ID
+   * @param {number} messageId - Message ID to edit
+   * @param {number} month - Month number
+   * @param {number} tokenIndex - Token index in the list
+   */
+  async showTokenDetail(chatId, messageId, month, tokenIndex) {
+    const currentYear = new Date().getFullYear();
+    const tokens = await this.cexFilter.getTokensByListingMonth(month, currentYear);
+
+    if (tokenIndex >= tokens.length) {
+      return;
+    }
+
+    const token = tokens[tokenIndex];
+    const monthNames = ['January', 'February', 'March', 'April', 'May', 'June',
+      'July', 'August', 'September', 'October', 'November', 'December'];
+    const monthName = monthNames[month - 1];
+
+    let message = `📊 *Token Details - ${monthName} ${currentYear}*\n\n`;
+    message += `*${token.symbol || token.name}*\n\n`;
+
+    if (token.name && token.symbol !== token.name) {
+      message += `📝 *Name:* ${token.name}\n`;
+    }
+
+    if (token.chainName) {
+      message += `⛓️ *Chain:* ${token.chainName}\n`;
+    }
+
+    if (token.listingDate) {
+      message += `📅 *Listed:* ${token.listingDate} (UTC+7)\n`;
+    }
+
+    if (token.price !== null) {
+      message += `💰 *Price:* $${token.price.toFixed(8)}\n`;
+    }
+
+    if (token.percentChange24h !== null) {
+      const emoji = token.percentChange24h >= 0 ? '📈' : '📉';
+      message += `${emoji} *24h Change:* ${token.percentChange24h >= 0 ? '+' : ''}${token.percentChange24h.toFixed(2)}%\n`;
+    }
+
+    if (token.marketCap !== null && token.marketCap > 0) {
+      const mcInMillions = token.marketCap / 1_000_000;
+      message += `📊 *Market Cap:* $${mcInMillions.toFixed(2)}M\n`;
+    }
+
+    if (token.volume24h !== null && token.volume24h > 0) {
+      const volInMillions = token.volume24h / 1_000_000;
+      message += `📈 *24h Volume:* $${volInMillions.toFixed(2)}M\n`;
+    }
+
+    // Fetch exchange data (OI and Funding Rate)
+    message += `\n🔄 *Fetching futures data...*`;
+
+    // Send initial message
+    await this.bot.editMessageText(message, {
+      chat_id: chatId,
+      message_id: messageId,
+      parse_mode: 'Markdown',
+      disable_web_page_preview: true
+    });
+
+    const exchangeData = await this.fetchExchangeData(token.symbol);
+
+    // Add futures data
+    let futuresSection = '\n\n📊 *Futures Markets:*\n';
+    let hasFuturesData = false;
+
+    if (exchangeData.binance) {
+      hasFuturesData = true;
+      futuresSection += `\n*Binance Futures:*\n`;
+      futuresSection += `  OI: ${exchangeData.binance.openInterest.toLocaleString('en-US', { minimumFractionDigits: 0, maximumFractionDigits: 0 })} contracts\n`;
+      if (exchangeData.binance.fundingRate !== null) {
+        const emoji = exchangeData.binance.fundingRate >= 0 ? '📈' : '📉';
+        futuresSection += `  ${emoji} Funding Rate: ${exchangeData.binance.fundingRate >= 0 ? '+' : ''}${exchangeData.binance.fundingRate.toFixed(4)}%\n`;
+      }
+    }
+
+    if (exchangeData.bybit) {
+      hasFuturesData = true;
+      futuresSection += `\n*Bybit Futures:*\n`;
+      futuresSection += `  OI: ${exchangeData.bybit.openInterest.toLocaleString('en-US', { minimumFractionDigits: 0, maximumFractionDigits: 0 })} contracts\n`;
+      if (exchangeData.bybit.fundingRate !== null) {
+        const emoji = exchangeData.bybit.fundingRate >= 0 ? '📈' : '📉';
+        futuresSection += `  ${emoji} Funding Rate: ${exchangeData.bybit.fundingRate >= 0 ? '+' : ''}${exchangeData.bybit.fundingRate.toFixed(4)}%\n`;
+      }
+    }
+
+    if (exchangeData.gate) {
+      hasFuturesData = true;
+      futuresSection += `\n*Gate Futures:*\n`;
+      futuresSection += `  OI: ${exchangeData.gate.openInterest.toLocaleString('en-US', { minimumFractionDigits: 0, maximumFractionDigits: 0 })} contracts\n`;
+      if (exchangeData.gate.fundingRate !== null) {
+        const emoji = exchangeData.gate.fundingRate >= 0 ? '📈' : '📉';
+        futuresSection += `  ${emoji} Funding Rate: ${exchangeData.gate.fundingRate >= 0 ? '+' : ''}${exchangeData.gate.fundingRate.toFixed(4)}%\n`;
+      }
+    }
+
+    if (!hasFuturesData) {
+      futuresSection += `\n_No futures markets available_\n`;
+    }
+
+    // Rebuild message
+    message = `📊 *Token Details - ${monthName} ${currentYear}*\n\n`;
+    message += `*${token.symbol || token.name}*\n\n`;
+
+    if (token.name && token.symbol !== token.name) {
+      message += `📝 *Name:* ${token.name}\n`;
+    }
+
+    if (token.chainName) {
+      message += `⛓️ *Chain:* ${token.chainName}\n`;
+    }
+
+    if (token.listingDate) {
+      message += `📅 *Listed:* ${token.listingDate} (UTC+7)\n`;
+    }
+
+    if (token.price !== null) {
+      message += `💰 *Price:* $${token.price.toFixed(8)}\n`;
+    }
+
+    if (token.percentChange24h !== null) {
+      const emoji = token.percentChange24h >= 0 ? '📈' : '📉';
+      message += `${emoji} *24h Change:* ${token.percentChange24h >= 0 ? '+' : ''}${token.percentChange24h.toFixed(2)}%\n`;
+    }
+
+    if (token.marketCap !== null && token.marketCap > 0) {
+      const mcInMillions = token.marketCap / 1_000_000;
+      message += `📊 *Market Cap:* $${mcInMillions.toFixed(2)}M\n`;
+    }
+
+    if (token.volume24h !== null && token.volume24h > 0) {
+      const volInMillions = token.volume24h / 1_000_000;
+      message += `📈 *24h Volume:* $${volInMillions.toFixed(2)}M\n`;
+    }
+
+    message += futuresSection;
+
+    // Add contract address with explorer link
+    if (token.contractAddress) {
+      const explorerLink = this.getBlockchainExplorerLink(token.chainName, token.contractAddress);
+      if (explorerLink) {
+        message += `\n📄 *Contract:* [${token.contractAddress}](${explorerLink})\n`;
+      } else {
+        message += `\n📄 *Contract:* \`${token.contractAddress}\`\n`;
+      }
+    }
+
+    // Add trading links
+    const links = [];
+
+    // Add Gate Spot link
+    const gateSpotSymbol = `${token.symbol}_USDT`;
+    const gateSpotLink = `https://www.gate.io/trade/${gateSpotSymbol}`;
+    links.push(`[Gate Spot](${gateSpotLink})`);
+
+    if (links.length > 0) {
+      message += `\n🔗 *Trading:* ${links.join(' | ')}\n`;
+    }
+
+    message += `\n⏰ ${new Date().toLocaleString('en-US', { timeZone: 'Asia/Bangkok', hour12: false })} (UTC+7)`;
+
+    // Back button
+    const keyboard = {
+      inline_keyboard: [[
+        { text: '← Back to List', callback_data: `back_${month}` }
+      ]]
+    };
+
+    await this.bot.editMessageText(message, {
+      chat_id: chatId,
+      message_id: messageId,
+      parse_mode: 'Markdown',
+      disable_web_page_preview: true,
+      reply_markup: keyboard
+    });
+  }
+
+  /**
+   * Show more tokens in the list
+   * @param {number} chatId - Chat ID
+   * @param {number} messageId - Message ID to edit
+   * @param {number} month - Month number
+   * @param {number} offset - Starting offset
+   */
+  async showMoreTokens(chatId, messageId, month, offset) {
+    const currentYear = new Date().getFullYear();
+    const tokens = await this.cexFilter.getTokensByListingMonth(month, currentYear);
+
+    const monthNames = ['January', 'February', 'March', 'April', 'May', 'June',
+      'July', 'August', 'September', 'October', 'November', 'December'];
+    const monthName = monthNames[month - 1];
+
+    // Get next 20 tokens
+    const displayTokens = tokens.slice(offset, offset + 20);
+
+    let message = `📊 *Binance Alpha Listings - ${monthName} ${currentYear}*\n\n`;
+    message += `Found *${tokens.length}* token(s) | Showing ${offset + 1}-${offset + displayTokens.length}\n`;
+    message += `Click a button to view token details\n\n`;
+    message += `⏰ ${new Date().toLocaleString('en-US', { timeZone: 'Asia/Bangkok', hour12: false })} (UTC+7)`;
+
+    // Create buttons
+    const buttons = [];
+
+    // Split into 4 rows of 5 buttons each
+    for (let row = 0; row < 4; row++) {
+      const rowButtons = [];
+      for (let col = 0; col < 5; col++) {
+        const index = row * 5 + col;
+        if (index < displayTokens.length) {
+          const token = displayTokens[index];
+          rowButtons.push({
+            text: `${offset + index + 1}. ${token.symbol}`,
+            callback_data: `token_${month}_${offset + index}`
+          });
+        }
+      }
+      if (rowButtons.length > 0) {
+        buttons.push(rowButtons);
+      }
+    }
+
+    // Navigation buttons
+    const navButtons = [];
+    if (offset > 0) {
+      navButtons.push({
+        text: '⬅️ Previous',
+        callback_data: `more_${month}_${Math.max(0, offset - 20)}`
+      });
+    }
+    navButtons.push({
+      text: '🏠 Start',
+      callback_data: `back_${month}`
+    });
+    if (offset + 20 < tokens.length) {
+      navButtons.push({
+        text: 'Next ➡️',
+        callback_data: `more_${month}_${offset + 20}`
+      });
+    }
+    buttons.push(navButtons);
+
+    await this.bot.editMessageText(message, {
+      chat_id: chatId,
+      message_id: messageId,
+      parse_mode: 'Markdown',
+      disable_web_page_preview: true,
+      reply_markup: {
+        inline_keyboard: buttons
+      }
+    });
+  }
+
+  /**
+   * Load favorite tokens from file
+   * @returns {Array<string>} Array of favorite token symbols
+   */
+  loadFavorites() {
+    const fs = require('fs');
+    const path = require('path');
+    const favoritesFile = path.join(__dirname, '../../config/favorites.json');
+
+    try {
+      if (fs.existsSync(favoritesFile)) {
+        const data = fs.readFileSync(favoritesFile, 'utf8');
+        const favorites = JSON.parse(data);
+        return favorites.tokens || [];
+      }
+    } catch (error) {
+      console.error('Error loading favorites:', error.message);
+    }
+
+    // Return default from config if file doesn't exist
+    return this.config?.favoriteTokens || [];
+  }
+
+  /**
+   * Save favorite tokens to file
+   * @param {Array<string>} tokens - Array of favorite token symbols
+   */
+  saveFavorites(tokens) {
+    const fs = require('fs');
+    const path = require('path');
+    const favoritesFile = path.join(__dirname, '../../config/favorites.json');
+
+    try {
+      const data = {
+        tokens: tokens,
+        lastUpdated: new Date().toISOString()
+      };
+      fs.writeFileSync(favoritesFile, JSON.stringify(data, null, 2));
+
+      // Update in-memory config
+      if (this.config) {
+        this.config.favoriteTokens = tokens;
+      }
+
+      console.log(`[Telegram] Favorites updated: ${tokens.join(', ')}`);
+    } catch (error) {
+      console.error('Error saving favorites:', error.message);
+      throw error;
+    }
+  }
+
+  /**
+   * Handle /list_fav command - show favorite tokens with buttons
+   * @param {number} chatId - Telegram chat ID
+   */
+  async handleListFavorites(chatId) {
+    const favorites = this.loadFavorites();
+
+    if (favorites.length === 0) {
+      await this.bot.sendMessage(chatId,
+        '⭐ *Favorite Tokens List*\n\n' +
+        'No favorites added yet.\n\n' +
+        '💡 *Add a token:* `/add TOKEN`\n' +
+        'Example: `/add RVV`',
+        { parse_mode: 'Markdown' }
+      );
+      return;
+    }
+
+    // Ensure Binance Alpha cache is fresh
+    if (this.cexFilter) {
+      await this.cexFilter.ensureFreshCache('binance');
+    }
+
+    // Get token details for each favorite
+    const tokenList = [];
+    for (const symbol of favorites) {
+      if (this.cexFilter) {
+        const metadata = this.cexFilter.metadata.binance.get(symbol);
+        if (metadata) {
+          tokenList.push({
+            symbol: symbol,
+            name: metadata.fullName || symbol,
+            listingDate: metadata.listingDate || null,
+            chainName: metadata.chainName || null,
+            contractAddress: metadata.contractAddress || null,
+            price: null,
+            percentChange24h: null,
+            marketCap: null,
+            volume24h: null
+          });
+        } else {
+          tokenList.push({
+            symbol: symbol,
+            name: symbol,
+            listingDate: null,
+            chainName: null,
+            contractAddress: null,
+            price: null,
+            percentChange24h: null,
+            marketCap: null,
+            volume24h: null
+          });
+        }
+      } else {
+        tokenList.push({
+          symbol: symbol,
+          name: symbol,
+          listingDate: null,
+          chainName: null,
+          contractAddress: null,
+          price: null,
+          percentChange24h: null,
+          marketCap: null,
+          volume24h: null
+        });
+      }
+    }
+
+    // Send favorites with buttons
+    await this.sendFavoritesWithButtons(chatId, tokenList);
+  }
+
+  /**
+   * Send favorite tokens list with interactive buttons
+   * @param {number} chatId - Telegram chat ID
+   * @param {Array} tokenList - List of favorite tokens
+   */
+  async sendFavoritesWithButtons(chatId, tokenList) {
+    let message = '⭐ *Favorite Tokens*\n\n';
+    message += `Total: *${tokenList.length}* token(s)\n`;
+    message += `Click a button to view token details\n\n`;
+    message += `💡 *Manage:* Use \`/add TOKEN\` or \`/remove TOKEN\`\n\n`;
+    message += `⏰ ${new Date().toLocaleString('en-US', { timeZone: 'Asia/Bangkok', hour12: false })} (UTC+7)`;
+
+    // Create inline keyboard buttons
+    const buttons = [];
+
+    // Split into rows of 3 buttons each
+    for (let i = 0; i < tokenList.length; i += 3) {
+      const rowButtons = [];
+      for (let j = 0; j < 3 && (i + j) < tokenList.length; j++) {
+        const token = tokenList[i + j];
+        rowButtons.push({
+          text: `⭐ ${token.symbol}`,
+          callback_data: `fav_${i + j}`
+        });
+      }
+      buttons.push(rowButtons);
+    }
+
+    // Store tokens in memory for callback
+    this.favoritesCache = tokenList;
+
+    await this.bot.sendMessage(chatId, message, {
+      parse_mode: 'Markdown',
+      disable_web_page_preview: true,
+      reply_markup: {
+        inline_keyboard: buttons
+      }
+    });
+  }
+
+  /**
+   * Handle /add command - add token to favorites
+   * @param {number} chatId - Telegram chat ID
+   * @param {string} token - Token symbol to add
+   */
+  async handleAddFavorite(chatId, token) {
+    // Validate token format
+    if (!/^[A-Z0-9]+$/.test(token)) {
+      await this.bot.sendMessage(chatId,
+        '❌ Invalid token symbol!\n\n' +
+        'Token symbols should only contain letters and numbers.\n' +
+        'Example: `/add BTC` or `/add RVV`',
+        { parse_mode: 'Markdown' }
+      );
+      return;
+    }
+
+    const favorites = this.loadFavorites();
+
+    // Check if already in favorites
+    if (favorites.includes(token)) {
+      await this.bot.sendMessage(chatId,
+        `⚠️ \`${token}\` is already in your favorites list!\n\n` +
+        'Use `/list_fav` to see all favorites.',
+        { parse_mode: 'Markdown' }
+      );
+      return;
+    }
+
+    // Check if token exists on Binance Alpha
+    if (this.cexFilter) {
+      try {
+        const isOnBinanceAlpha = await this.cexFilter.isTokenOnExchange(`${token}/USDT`, 'binance');
+
+        let message = '';
+
+        if (isOnBinanceAlpha) {
+          // Add to favorites
+          favorites.push(token);
+          this.saveFavorites(favorites);
+
+          message = `✅ *${token}* added to favorites!\n\n`;
+          message += `Total favorites: *${favorites.length}*\n\n`;
+          message += '⭐ This token is on Binance Alpha and will be marked in alerts.\n\n';
+          message += '💡 Use `/list_fav` to see all favorites.';
+        } else {
+          // Still add but with warning
+          favorites.push(token);
+          this.saveFavorites(favorites);
+
+          message = `⚠️ *${token}* added to favorites!\n\n`;
+          message += `Total favorites: *${favorites.length}*\n\n`;
+          message += '⚠️ Warning: This token is NOT on Binance Alpha.\n';
+          message += 'It may not trigger alerts unless it gets listed.\n\n';
+          message += '💡 Use `/list_fav` to see all favorites.';
+        }
+
+        await this.bot.sendMessage(chatId, message, { parse_mode: 'Markdown' });
+
+      } catch (error) {
+        // Add anyway if check fails
+        favorites.push(token);
+        this.saveFavorites(favorites);
+
+        await this.bot.sendMessage(chatId,
+          `✅ *${token}* added to favorites!\n\n` +
+          `Total favorites: *${favorites.length}*\n\n` +
+          '⚠️ Could not verify if token is on Binance Alpha.\n\n' +
+          '💡 Use `/list_fav` to see all favorites.',
+          { parse_mode: 'Markdown' }
+        );
+      }
+    } else {
+      // No CEX filter, just add
+      favorites.push(token);
+      this.saveFavorites(favorites);
+
+      await this.bot.sendMessage(chatId,
+        `✅ *${token}* added to favorites!\n\n` +
+        `Total favorites: *${favorites.length}*\n\n` +
+        '💡 Use `/list_fav` to see all favorites.',
+        { parse_mode: 'Markdown' }
+      );
+    }
+  }
+
+  /**
+   * Handle /remove command - remove token from favorites
+   * @param {number} chatId - Telegram chat ID
+   * @param {string} token - Token symbol to remove
+   */
+  async handleRemoveFavorite(chatId, token) {
+    const favorites = this.loadFavorites();
+
+    // Check if token is in favorites
+    const index = favorites.indexOf(token);
+
+    if (index === -1) {
+      await this.bot.sendMessage(chatId,
+        `❌ \`${token}\` is not in your favorites list!\n\n` +
+        'Use `/list_fav` to see all favorites.',
+        { parse_mode: 'Markdown' }
+      );
+      return;
+    }
+
+    // Remove from favorites
+    favorites.splice(index, 1);
+    this.saveFavorites(favorites);
+
+    let message = `✅ *${token}* removed from favorites!\n\n`;
+
+    if (favorites.length > 0) {
+      message += `Remaining favorites: *${favorites.length}*\n\n`;
+      message += '💡 Use `/list_fav` to see all favorites.';
+    } else {
+      message += 'Your favorites list is now empty.\n\n';
+      message += '💡 Add tokens with `/add TOKEN`';
+    }
+
+    await this.bot.sendMessage(chatId, message, { parse_mode: 'Markdown' });
   }
 
   /**

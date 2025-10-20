@@ -1,6 +1,90 @@
 const ccxt = require('ccxt');
 const MarketCapFetcher = require('../utils/marketCapFetcher');
 
+/**
+ * Calculate RSI (Relative Strength Index)
+ * @param {Array} closes - Array of closing prices
+ * @param {number} period - RSI period (default 14)
+ * @returns {number|null} RSI value
+ */
+function calculateRSI(closes, period = 14) {
+  if (closes.length < period + 1) return null;
+
+  let gains = 0;
+  let losses = 0;
+
+  // Calculate initial average gain/loss
+  for (let i = 1; i <= period; i++) {
+    const change = closes[i] - closes[i - 1];
+    if (change > 0) gains += change;
+    else losses += Math.abs(change);
+  }
+
+  let avgGain = gains / period;
+  let avgLoss = losses / period;
+
+  // Calculate smoothed RS for remaining periods
+  for (let i = period + 1; i < closes.length; i++) {
+    const change = closes[i] - closes[i - 1];
+    if (change > 0) {
+      avgGain = (avgGain * (period - 1) + change) / period;
+      avgLoss = (avgLoss * (period - 1)) / period;
+    } else {
+      avgGain = (avgGain * (period - 1)) / period;
+      avgLoss = (avgLoss * (period - 1) + Math.abs(change)) / period;
+    }
+  }
+
+  if (avgLoss === 0) return 100;
+  const rs = avgGain / avgLoss;
+  return 100 - (100 / (1 + rs));
+}
+
+/**
+ * Calculate EMA (Exponential Moving Average)
+ * @param {Array} data - Array of values
+ * @param {number} period - EMA period
+ * @returns {number|null} EMA value
+ */
+function calculateEMA(data, period) {
+  if (data.length < period) return null;
+
+  const multiplier = 2 / (period + 1);
+  let ema = data.slice(0, period).reduce((sum, val) => sum + val, 0) / period;
+
+  for (let i = period; i < data.length; i++) {
+    ema = (data[i] - ema) * multiplier + ema;
+  }
+
+  return ema;
+}
+
+/**
+ * Calculate MACD (Moving Average Convergence Divergence)
+ * @param {Array} closes - Array of closing prices
+ * @returns {Object|null} MACD values {macd, signal, histogram}
+ */
+function calculateMACD(closes) {
+  if (closes.length < 26) return null;
+
+  const ema12 = calculateEMA(closes, 12);
+  const ema26 = calculateEMA(closes, 26);
+
+  if (ema12 === null || ema26 === null) return null;
+
+  const macd = ema12 - ema26;
+
+  // Calculate signal line (9-period EMA of MACD)
+  // For simplicity, we'll return the MACD value without signal line for now
+  // A proper implementation would need to track MACD history
+
+  return {
+    macd: macd,
+    signal: null,
+    histogram: null
+  };
+}
+
 class GateTracker {
   constructor(config, cmcApiKey, timeframe = '5m') {
     this.exchange = new ccxt.gate({
@@ -24,8 +108,8 @@ class GateTracker {
    */
   async getM15Volume(symbol) {
     try {
-      // Fetch OHLCV data for configured timeframe (last 2 candles for comparison)
-      const ohlcv = await this.exchange.fetchOHLCV(symbol, this.timeframe, undefined, 2);
+      // Fetch OHLCV data for configured timeframe (30 candles for RSI/MACD calculation)
+      const ohlcv = await this.exchange.fetchOHLCV(symbol, this.timeframe, undefined, 30);
 
       if (!ohlcv || ohlcv.length < 2) {
         throw new Error(`Insufficient data available for ${symbol}`);
@@ -52,37 +136,49 @@ class GateTracker {
         ? ((candle2VolumeUSDT - candle1VolumeUSDT) / candle1VolumeUSDT) * 100
         : 0;
 
-      // Try to fetch Open Interest data (for futures/perpetual contracts)
+      // Try to fetch Open Interest and Funding Rate data (for futures/perpetual contracts)
       let previousOI = this.oiCache.get(symbol) || null;
       let currentOI = null;
       let oiChange = null;
       let oiChangePercent = null;
+      let fundingRate = null;
 
       try {
-        // Convert spot symbol to futures symbol (e.g., BTC/USDT -> BTC/USDT:USDT)
-        const futuresSymbol = symbol.includes(':') ? symbol : `${symbol}:USDT`;
+        // Gate.io uses REST API for futures data
+        // Convert symbol format: BTC/USDT -> BTC_USDT
+        const gateSymbol = symbol.replace('/', '_');
+        const axios = require('axios');
 
-        // Fetch open interest
-        const openInterest = await this.exchange.fetchOpenInterest(futuresSymbol);
-        currentOI = openInterest?.openInterestAmount || openInterest?.openInterestValue || null;
+        const contractRes = await axios.get(`https://api.gateio.ws/api/v4/futures/usdt/contracts/${gateSymbol}`);
 
-        // Store current OI for next comparison and calculate change
-        if (currentOI) {
-          if (previousOI) {
-            oiChange = currentOI - previousOI;
-            oiChangePercent = previousOI > 0 ? ((oiChange / previousOI) * 100) : 0;
-            console.log(`[${this.name}] ${symbol} OI: Previous=${previousOI}, Current=${currentOI}, Change=${oiChangePercent.toFixed(2)}%`);
-          } else {
-            console.log(`[${this.name}] ${symbol} OI: Current=${currentOI} (first fetch, no previous data)`);
+        if (contractRes && contractRes.data) {
+          // Gate.io uses 'position_size' for Open Interest (in contracts)
+          currentOI = contractRes.data.position_size ? parseFloat(contractRes.data.position_size) : null;
+
+          // Get funding rate (already in decimal format)
+          fundingRate = contractRes.data.funding_rate ? parseFloat(contractRes.data.funding_rate) : null;
+
+          // Store current OI for next comparison and calculate change
+          if (currentOI) {
+            if (previousOI) {
+              oiChange = currentOI - previousOI;
+              oiChangePercent = previousOI > 0 ? ((oiChange / previousOI) * 100) : 0;
+              console.log(`[${this.name}] ${symbol} OI: Previous=${previousOI}, Current=${currentOI}, Change=${oiChangePercent.toFixed(2)}%`);
+            } else {
+              console.log(`[${this.name}] ${symbol} OI: Current=${currentOI} (first fetch, no previous data)`);
+            }
+            this.oiCache.set(symbol, currentOI);
           }
-          this.oiCache.set(symbol, currentOI);
+
+          if (fundingRate !== null) {
+            console.log(`[${this.name}] ${symbol} Funding Rate: ${(fundingRate * 100).toFixed(4)}%`);
+          }
         }
       } catch (oiError) {
-        // Gate.io doesn't support fetchOpenInterest in CCXT
-        // This is expected - we rely on Bybit for OI data instead
-        // Only log unexpected errors (not "not supported" messages)
-        if (!oiError.message.includes('not supported') && !oiError.message.includes('not implemented')) {
-          console.log(`[${this.name}] ${symbol} - OI error: ${oiError.message}`);
+        // Futures contract not available for this symbol
+        // Only log unexpected errors (not "not found" messages)
+        if (!oiError.message.includes('not found') && !oiError.response?.status === 404) {
+          console.log(`[${this.name}] ${symbol} - Futures data error: ${oiError.message}`);
         }
       }
 
@@ -91,6 +187,11 @@ class GateTracker {
       if (this.marketCapFetcher) {
         marketCap = await this.marketCapFetcher.fetchMarketCap(symbol);
       }
+
+      // Calculate technical indicators
+      const closes = ohlcv.map(candle => candle[4]);
+      const rsi = calculateRSI(closes, 14);
+      const macd = calculateMACD(closes);
 
       return {
         exchange: this.name,
@@ -150,6 +251,15 @@ class GateTracker {
 
         // Market cap
         marketCap: marketCap,
+
+        // Technical indicators
+        indicators: {
+          rsi: rsi,
+          macd: macd
+        },
+
+        // Funding rate
+        fundingRate: fundingRate,
 
         // Volume comparison
         comparison: {

@@ -39,7 +39,8 @@ module.exports = {
     // 'TEST/USDT',
     'XAUT/USDT',
     'FLK/USDT',
-    'MEME/USDT'
+    'MEME/USDT',
+    'PIPE/USDT'
   ],
 
   // Ignore patterns - tokens matching these patterns will be ignored

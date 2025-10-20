@@ -163,6 +163,16 @@ class VolumeMonitor extends EventEmitter {
                 }
                 continue;
               }
+
+              // Check if token has futures pair on Gate.io (if required)
+              if (this.config.volumeSpike.requireFuturesPair) {
+                const hasGateFutures = await this.cexFilter.isTokenOnExchange(symbol, 'gateFutures');
+
+                if (!hasGateFutures) {
+                  console.log(`\n[SKIPPED] ${symbol} - No futures pair on Gate.io (spot-only)\n`);
+                  continue;
+                }
+              }
             } catch (error) {
               console.error(`  ⚠️  Failed to check CEX listings for ${symbol}: ${error.message}`);
               // Continue with alert even if check fails
@@ -183,9 +193,10 @@ class VolumeMonitor extends EventEmitter {
           // Cache this notification
           this.cacheNotification(symbol, data.exchange);
 
-          // Check if token is in favorites list
+          // Check if token is in favorites list (load from file for latest)
           const baseToken = symbol.split('/')[0].toUpperCase();
-          const isFavorite = this.config.favoriteTokens?.includes(baseToken) || false;
+          const favorites = this.loadFavorites();
+          const isFavorite = favorites.includes(baseToken);
 
           console.log(`  📨 SENDING TELEGRAM ALERT\n`);
 
@@ -200,6 +211,8 @@ class VolumeMonitor extends EventEmitter {
               priceChangePercent: priceChangePercent
             },
             marketCap: data.marketCap,
+            indicators: data.indicators,
+            fundingRate: data.fundingRate,
             isFavorite: isFavorite,
             threshold: spikeThreshold,
             timestamp: Date.now(),
@@ -270,6 +283,29 @@ class VolumeMonitor extends EventEmitter {
         this.notificationCache.delete(key);
       }
     }
+  }
+
+  /**
+   * Load favorite tokens from file
+   * @returns {Array<string>} Array of favorite token symbols
+   */
+  loadFavorites() {
+    const fs = require('fs');
+    const path = require('path');
+    const favoritesFile = path.join(__dirname, '../../config/favorites.json');
+
+    try {
+      if (fs.existsSync(favoritesFile)) {
+        const data = fs.readFileSync(favoritesFile, 'utf8');
+        const favorites = JSON.parse(data);
+        return favorites.tokens || [];
+      }
+    } catch (error) {
+      // Silently fail and use config default
+    }
+
+    // Return default from config if file doesn't exist
+    return this.config?.favoriteTokens || [];
   }
 
   /**
