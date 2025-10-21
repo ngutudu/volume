@@ -346,6 +346,43 @@ ${status}
   }
 
   /**
+   * Send funding rate alert for extreme funding rates
+   * @param {Array} results - Array of funding rate results from multiple exchanges
+   */
+  async sendFundingRateAlert(results) {
+    if (!this.enabled || !results || results.length === 0) return;
+
+    for (const result of results) {
+      const { symbol, exchanges } = result;
+
+      // Build message
+      let message = `🚨 *EXTREME FUNDING RATE DETECTED*\n\n`;
+      message += `*Pair:* ${symbol}\n\n`;
+
+      // Add data for each exchange
+      for (const exchangeData of exchanges) {
+        const emoji = parseFloat(exchangeData.fundingRate) > 0 ? '📈' : '📉';
+        const rateColor = parseFloat(exchangeData.fundingRate) > 0 ? '🟢' : '🔴';
+
+        message += `${emoji} *${exchangeData.exchange}*\n`;
+        message += `${rateColor} Funding Rate: \`${exchangeData.fundingRate}%\`\n`;
+        message += `⏱️ Settlement Interval: ${exchangeData.fundingInterval}\n`;
+
+        if (exchangeData.nextFundingTime) {
+          const nextTime = new Date(exchangeData.nextFundingTime);
+          message += `⏰ Next Funding: ${nextTime.toLocaleString('en-US', { timeZone: 'Asia/Bangkok', hour12: false })} (UTC+7)\n`;
+        }
+
+        message += `🔗 [Trade on ${exchangeData.exchange}](${exchangeData.pairUrl})\n\n`;
+      }
+
+      message += `⏰ ${new Date().toLocaleString('en-US', { timeZone: 'Asia/Bangkok', hour12: false })} (UTC+7)`;
+
+      await this.sendMessage(message);
+    }
+  }
+
+  /**
    * Handle /list_alpha command to show all Binance Alpha tokens
    * @param {number} chatId - Telegram chat ID
    * @param {number} limit - Number of tokens to show (default 20)

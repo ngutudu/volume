@@ -5,6 +5,7 @@ const VolumeMonitor = require('./src/utils/monitor');
 const Logger = require('./src/utils/logger');
 const TelegramNotifier = require('./src/utils/telegram');
 const CEXTokenFilter = require('./src/utils/cexTokenFilter');
+const FundingRateMonitor = require('./src/utils/fundingRateMonitor');
 
 // Initialize logger
 const logger = new Logger(config.logLevel);
@@ -29,6 +30,9 @@ aggregator.addTracker(gateTracker);
 
 // Initialize monitor (pass cexFilter to check for Upbit listings)
 const monitor = new VolumeMonitor(aggregator, config, cexFilter);
+
+// Initialize funding rate monitor
+const fundingRateMonitor = new FundingRateMonitor(config);
 
 // Set up event handlers
 // Commenting out volumeUpdate logging - only log when sending to Telegram
@@ -80,12 +84,14 @@ monitor.on('error', async (error) => {
 process.on('SIGINT', async () => {
   logger.info('Shutting down bot...');
   monitor.stop();
+  fundingRateMonitor.stopMonitoring();
   process.exit(0);
 });
 
 process.on('SIGTERM', async () => {
   logger.info('Shutting down bot...');
   monitor.stop();
+  fundingRateMonitor.stopMonitoring();
   process.exit(0);
 });
 
@@ -169,6 +175,10 @@ async function main() {
     // Start monitoring
     logger.info('Starting volume monitor...');
     monitor.start();
+
+    // Start funding rate monitoring
+    logger.info('Starting funding rate monitor (checks every 1 minute)...');
+    fundingRateMonitor.startMonitoring(telegram);
 
     logger.info('Bot is running. Press Ctrl+C to stop.');
     logger.info('='.repeat(60));
