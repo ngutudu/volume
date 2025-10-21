@@ -4,6 +4,57 @@ class FundingRateMonitor {
   constructor(config) {
     this.config = config;
     this.threshold = 2.0; // 2% threshold for extreme funding rates
+    this.notificationCache = new Map(); // Cache for notified tokens: symbol -> timestamp
+    this.cacheDuration = 10 * 60 * 1000; // 10 minutes in milliseconds
+  }
+
+
+  /**
+   * Check if a symbol is in cache and not expired
+   */
+  isInCache(symbol) {
+    if (!this.notificationCache.has(symbol)) {
+      return false;
+    }
+
+    const lastNotificationTime = this.notificationCache.get(symbol);
+    const now = Date.now();
+
+    // Check if cache entry is still valid (within 10 minutes)
+    if (now - lastNotificationTime < this.cacheDuration) {
+      return true;
+    }
+
+    // Cache expired, remove it
+    this.notificationCache.delete(symbol);
+    return false;
+  }
+
+  /**
+   * Add symbol to notification cache
+   */
+  addToCache(symbol) {
+    this.notificationCache.set(symbol, Date.now());
+  }
+
+  /**
+   * Clean up expired cache entries
+   */
+  cleanupCache() {
+    const now = Date.now();
+    const expiredSymbols = [];
+
+    for (const [symbol, timestamp] of this.notificationCache.entries()) {
+      if (now - timestamp >= this.cacheDuration) {
+        expiredSymbols.push(symbol);
+      }
+    }
+
+    expiredSymbols.forEach(symbol => this.notificationCache.delete(symbol));
+
+    if (expiredSymbols.length > 0) {
+      console.log(`🧹 Cleaned up ${expiredSymbols.length} expired cache entries`);
+    }
   }
 
   /**
@@ -202,11 +253,36 @@ class FundingRateMonitor {
    */
   async runScan(telegram) {
     try {
+      // Clean up expired cache entries
+      this.cleanupCache();
+
       const results = await this.scanAllExchanges();
 
-      // Send to Telegram if enabled and results found
-      if (telegram && results.length > 0) {
-        await telegram.sendFundingRateAlert(results);
+      // Filter out cached symbols to prevent duplicate notifications
+      const uncachedResults = results.filter(result => {
+        const symbol = result.symbol;
+
+        if (this.isInCache(symbol)) {
+          console.log(`⏭️  Skipping ${symbol} - already notified within last 10 minutes`);
+          return false;
+        }
+
+        return true;
+      });
+
+      // Send to Telegram if enabled and uncached results found
+      if (telegram && uncachedResults.length > 0) {
+        await telegram.sendFundingRateAlert(uncachedResults);
+
+        // Add notified symbols to cache
+        uncachedResults.forEach(result => {
+          this.addToCache(result.symbol);
+          console.log(`✅ Added ${result.symbol} to notification cache`);
+        });
+      }
+
+      if (results.length > 0 && uncachedResults.length === 0) {
+        console.log('ℹ️  All extreme funding rate pairs already notified recently (cached)');
       }
     } catch (error) {
       console.error('Error during funding rate scan:', error.message);
