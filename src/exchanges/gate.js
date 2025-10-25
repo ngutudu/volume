@@ -1,89 +1,6 @@
 const ccxt = require('ccxt');
 const MarketCapFetcher = require('../utils/marketCapFetcher');
-
-/**
- * Calculate RSI (Relative Strength Index)
- * @param {Array} closes - Array of closing prices
- * @param {number} period - RSI period (default 14)
- * @returns {number|null} RSI value
- */
-function calculateRSI(closes, period = 14) {
-  if (closes.length < period + 1) return null;
-
-  let gains = 0;
-  let losses = 0;
-
-  // Calculate initial average gain/loss
-  for (let i = 1; i <= period; i++) {
-    const change = closes[i] - closes[i - 1];
-    if (change > 0) gains += change;
-    else losses += Math.abs(change);
-  }
-
-  let avgGain = gains / period;
-  let avgLoss = losses / period;
-
-  // Calculate smoothed RS for remaining periods
-  for (let i = period + 1; i < closes.length; i++) {
-    const change = closes[i] - closes[i - 1];
-    if (change > 0) {
-      avgGain = (avgGain * (period - 1) + change) / period;
-      avgLoss = (avgLoss * (period - 1)) / period;
-    } else {
-      avgGain = (avgGain * (period - 1)) / period;
-      avgLoss = (avgLoss * (period - 1) + Math.abs(change)) / period;
-    }
-  }
-
-  if (avgLoss === 0) return 100;
-  const rs = avgGain / avgLoss;
-  return 100 - (100 / (1 + rs));
-}
-
-/**
- * Calculate EMA (Exponential Moving Average)
- * @param {Array} data - Array of values
- * @param {number} period - EMA period
- * @returns {number|null} EMA value
- */
-function calculateEMA(data, period) {
-  if (data.length < period) return null;
-
-  const multiplier = 2 / (period + 1);
-  let ema = data.slice(0, period).reduce((sum, val) => sum + val, 0) / period;
-
-  for (let i = period; i < data.length; i++) {
-    ema = (data[i] - ema) * multiplier + ema;
-  }
-
-  return ema;
-}
-
-/**
- * Calculate MACD (Moving Average Convergence Divergence)
- * @param {Array} closes - Array of closing prices
- * @returns {Object|null} MACD values {macd, signal, histogram}
- */
-function calculateMACD(closes) {
-  if (closes.length < 26) return null;
-
-  const ema12 = calculateEMA(closes, 12);
-  const ema26 = calculateEMA(closes, 26);
-
-  if (ema12 === null || ema26 === null) return null;
-
-  const macd = ema12 - ema26;
-
-  // Calculate signal line (9-period EMA of MACD)
-  // For simplicity, we'll return the MACD value without signal line for now
-  // A proper implementation would need to track MACD history
-
-  return {
-    macd: macd,
-    signal: null,
-    histogram: null
-  };
-}
+const TechnicalIndicators = require('../utils/technicalIndicators');
 
 class GateTracker {
   constructor(config, cmcApiKey, timeframe = '5m') {
@@ -108,16 +25,16 @@ class GateTracker {
    */
   async getM15Volume(symbol) {
     try {
-      // Fetch OHLCV data for configured timeframe (30 candles for RSI/MACD calculation)
-      const ohlcv = await this.exchange.fetchOHLCV(symbol, this.timeframe, undefined, 30);
+      // Fetch OHLCV data for configured timeframe (200 candles for full EMA/RSI/MACD analysis)
+      const ohlcv = await this.exchange.fetchOHLCV(symbol, this.timeframe, undefined, 200);
 
       if (!ohlcv || ohlcv.length < 2) {
         throw new Error(`Insufficient data available for ${symbol}`);
       }
 
-      // Get candles: [0] = previous, [1] = current
-      const candle1 = ohlcv[0]; // Previous
-      const candle2 = ohlcv[1]; // Current
+      // Get last two candles: [-2] = previous (completed), [-1] = current (latest)
+      const candle1 = ohlcv[ohlcv.length - 2]; // Previous completed candle
+      const candle2 = ohlcv[ohlcv.length - 1]; // Current/latest candle
 
       // Compare candle 1 vs candle 2
       const candle1Volume = candle1[5];
@@ -136,12 +53,11 @@ class GateTracker {
         ? ((candle2VolumeUSDT - candle1VolumeUSDT) / candle1VolumeUSDT) * 100
         : 0;
 
-      // Try to fetch Open Interest and Funding Rate data (for futures/perpetual contracts)
+      // Try to fetch Open Interest data (for futures/perpetual contracts)
       let previousOI = this.oiCache.get(symbol) || null;
       let currentOI = null;
       let oiChange = null;
       let oiChangePercent = null;
-      let fundingRate = null;
 
       try {
         // Gate.io uses REST API for futures data
@@ -155,9 +71,6 @@ class GateTracker {
           // Gate.io uses 'position_size' for Open Interest (in contracts)
           currentOI = contractRes.data.position_size ? parseFloat(contractRes.data.position_size) : null;
 
-          // Get funding rate (already in decimal format)
-          fundingRate = contractRes.data.funding_rate ? parseFloat(contractRes.data.funding_rate) : null;
-
           // Store current OI for next comparison and calculate change
           if (currentOI) {
             if (previousOI) {
@@ -168,10 +81,6 @@ class GateTracker {
               console.log(`[${this.name}] ${symbol} OI: Current=${currentOI} (first fetch, no previous data)`);
             }
             this.oiCache.set(symbol, currentOI);
-          }
-
-          if (fundingRate !== null) {
-            console.log(`[${this.name}] ${symbol} Funding Rate: ${(fundingRate * 100).toFixed(4)}%`);
           }
         }
       } catch (oiError) {
@@ -190,8 +99,10 @@ class GateTracker {
 
       // Calculate technical indicators
       const closes = ohlcv.map(candle => candle[4]);
-      const rsi = calculateRSI(closes, 14);
-      const macd = calculateMACD(closes);
+      const rsi = TechnicalIndicators.calculateRSI(closes, 14);
+      const macd = TechnicalIndicators.calculateMACD(closes);
+      const emas = TechnicalIndicators.calculateEMAs(closes, [9, 21, 50, 200]);
+      const uptrendAnalysis = TechnicalIndicators.detectUptrend(closes);
 
       return {
         exchange: this.name,
@@ -255,11 +166,15 @@ class GateTracker {
         // Technical indicators
         indicators: {
           rsi: rsi,
-          macd: macd
+          macd: macd,
+          ema9: emas.ema9,
+          ema21: emas.ema21,
+          ema50: emas.ema50,
+          ema200: emas.ema200
         },
 
-        // Funding rate
-        fundingRate: fundingRate,
+        // Uptrend analysis
+        uptrend: uptrendAnalysis,
 
         // Volume comparison
         comparison: {

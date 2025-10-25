@@ -88,6 +88,18 @@ class TelegramNotifier {
       }
     });
 
+    // Listen for /info command - show token info with price, RSI, EMA9, MACD
+    this.bot.onText(/\/info (.+)/, async (msg, match) => {
+      const chatId = msg.chat.id;
+      const token = match[1].trim().toUpperCase();
+      try {
+        await this.handleTokenInfo(chatId, token);
+      } catch (error) {
+        console.error('Error handling info command:', error);
+        await this.bot.sendMessage(chatId, `❌ Error: ${error.message}`);
+      }
+    });
+
     // Handle callback queries from inline buttons
     this.bot.on('callback_query', async (query) => {
       try {
@@ -215,7 +227,7 @@ class TelegramNotifier {
       marketCap,
       isFavorite,
       indicators,
-      fundingRate
+      uptrend
     } = alertData;
 
     // Check if token is listed on exchanges (Binance Alpha, Upbit, Bithumb)
@@ -275,7 +287,40 @@ class TelegramNotifier {
 `;
     }
 
-    // Technical indicators section removed as per user request
+    // Technical indicators and trend section
+    let indicatorsSection = '';
+    if (indicators || uptrend) {
+      indicatorsSection = '\n📊 *Technical Analysis:*';
+
+      // Uptrend status
+      if (uptrend) {
+        const trendEmoji = uptrend.isUptrend
+          ? (uptrend.strength === 'STRONG' ? '🚀' : '📈')
+          : '📉';
+        const trendText = uptrend.isUptrend
+          ? `${uptrend.strength} UPTREND (${uptrend.confidence}%)`
+          : `No Uptrend (${uptrend.confidence}%)`;
+        indicatorsSection += `\n• Trend: ${trendEmoji} ${trendText}`;
+      }
+
+      // Key indicators
+      if (indicators) {
+        if (indicators.rsi !== null && indicators.rsi !== undefined) {
+          const rsiEmoji = indicators.rsi > 70 ? '🔥' : indicators.rsi > 50 ? '💪' : '🔻';
+          indicatorsSection += `\n• RSI(14): ${rsiEmoji} ${indicators.rsi.toFixed(2)}`;
+        }
+        if (indicators.ema9 !== null && current?.close) {
+          const priceVsEma9 = ((current.close - indicators.ema9) / indicators.ema9 * 100);
+          const emaEmoji = priceVsEma9 > 0 ? '✅' : '❌';
+          indicatorsSection += `\n• Price vs EMA9: ${emaEmoji} ${priceVsEma9 > 0 ? '+' : ''}${priceVsEma9.toFixed(2)}%`;
+        }
+        if (indicators.macd) {
+          const macdEmoji = indicators.macd.histogram > 0 ? '🟢' : '🔴';
+          indicatorsSection += `\n• MACD: ${macdEmoji} ${indicators.macd.histogram > 0 ? 'Bullish' : 'Bearish'}`;
+        }
+      }
+      indicatorsSection += '\n';
+    }
 
     // Build links section
     let linksSection = `
@@ -302,7 +347,7 @@ ${priceEmoji} *Price Change:*
 • Previous: $${previous.close?.toFixed(6)}
 • Current: $${current.close?.toFixed(6)}
 • Change: *${comparison.priceChangePercent >= 0 ? '+' : ''}${comparison.priceChangePercent?.toFixed(2)}%*
-${marketCapSection}
+${marketCapSection}${indicatorsSection}
 ${linksSection}
 
 ⏰ ${new Date().toLocaleString('en-US', { timeZone: 'Asia/Bangkok', hour12: false })} (UTC+7)
@@ -345,42 +390,6 @@ ${status}
     return await this.sendMessage(message);
   }
 
-  /**
-   * Send funding rate alert for extreme funding rates
-   * @param {Array} results - Array of funding rate results from multiple exchanges
-   */
-  async sendFundingRateAlert(results) {
-    if (!this.enabled || !results || results.length === 0) return;
-
-    for (const result of results) {
-      const { symbol, exchanges } = result;
-
-      // Build message
-      let message = `🚨 *EXTREME FUNDING RATE DETECTED*\n\n`;
-      message += `*Pair:* ${symbol}\n\n`;
-
-      // Add data for each exchange
-      for (const exchangeData of exchanges) {
-        const emoji = parseFloat(exchangeData.fundingRate) > 0 ? '📈' : '📉';
-        const rateColor = parseFloat(exchangeData.fundingRate) > 0 ? '🟢' : '🔴';
-
-        message += `${emoji} *${exchangeData.exchange}*\n`;
-        message += `${rateColor} Funding Rate: \`${exchangeData.fundingRate}%\`\n`;
-        message += `⏱️ Settlement Interval: ${exchangeData.fundingInterval}\n`;
-
-        if (exchangeData.nextFundingTime) {
-          const nextTime = new Date(exchangeData.nextFundingTime);
-          message += `⏰ Next Funding: ${nextTime.toLocaleString('en-US', { timeZone: 'Asia/Bangkok', hour12: false })} (UTC+7)\n`;
-        }
-
-        message += `🔗 [Trade on ${exchangeData.exchange}](${exchangeData.pairUrl})\n\n`;
-      }
-
-      message += `⏰ ${new Date().toLocaleString('en-US', { timeZone: 'Asia/Bangkok', hour12: false })} (UTC+7)`;
-
-      await this.sendMessage(message);
-    }
-  }
 
   /**
    * Handle /list_alpha command to show all Binance Alpha tokens
@@ -771,30 +780,18 @@ ${status}
       hasFuturesData = true;
       futuresSection += `\n*Gate.io Futures:*\n`;
       futuresSection += `  📦 OI: ${exchangeData.gate.openInterest.toLocaleString('en-US', { minimumFractionDigits: 0, maximumFractionDigits: 0 })} contracts\n`;
-      if (exchangeData.gate.fundingRate !== null) {
-        const emoji = exchangeData.gate.fundingRate >= 0 ? '📈' : '📉';
-        futuresSection += `  ${emoji} Funding: ${exchangeData.gate.fundingRate >= 0 ? '+' : ''}${exchangeData.gate.fundingRate.toFixed(4)}%\n`;
-      }
     }
 
     if (exchangeData.binance && exchangeData.binance.openInterest) {
       hasFuturesData = true;
       futuresSection += `\n*Binance Futures:*\n`;
       futuresSection += `  📦 OI: ${exchangeData.binance.openInterest.toLocaleString('en-US', { minimumFractionDigits: 0, maximumFractionDigits: 0 })} contracts\n`;
-      if (exchangeData.binance.fundingRate !== null) {
-        const emoji = exchangeData.binance.fundingRate >= 0 ? '📈' : '📉';
-        futuresSection += `  ${emoji} Funding: ${exchangeData.binance.fundingRate >= 0 ? '+' : ''}${exchangeData.binance.fundingRate.toFixed(4)}%\n`;
-      }
     }
 
     if (exchangeData.bybit && exchangeData.bybit.openInterest) {
       hasFuturesData = true;
       futuresSection += `\n*Bybit Futures:*\n`;
       futuresSection += `  📦 OI: ${exchangeData.bybit.openInterest.toLocaleString('en-US', { minimumFractionDigits: 0, maximumFractionDigits: 0 })} contracts\n`;
-      if (exchangeData.bybit.fundingRate !== null) {
-        const emoji = exchangeData.bybit.fundingRate >= 0 ? '📈' : '📉';
-        futuresSection += `  ${emoji} Funding: ${exchangeData.bybit.fundingRate >= 0 ? '+' : ''}${exchangeData.bybit.fundingRate.toFixed(4)}%\n`;
-      }
     }
 
     if (!hasFuturesData) {
@@ -914,30 +911,18 @@ ${status}
       hasFuturesData = true;
       futuresSection += `\n*Gate.io Futures:*\n`;
       futuresSection += `  📦 OI: ${exchangeData.gate.openInterest.toLocaleString('en-US', { minimumFractionDigits: 0, maximumFractionDigits: 0 })} contracts\n`;
-      if (exchangeData.gate.fundingRate !== null) {
-        const emoji = exchangeData.gate.fundingRate >= 0 ? '📈' : '📉';
-        futuresSection += `  ${emoji} Funding: ${exchangeData.gate.fundingRate >= 0 ? '+' : ''}${exchangeData.gate.fundingRate.toFixed(4)}%\n`;
-      }
     }
 
     if (exchangeData.binance && exchangeData.binance.openInterest) {
       hasFuturesData = true;
       futuresSection += `\n*Binance Futures:*\n`;
       futuresSection += `  📦 OI: ${exchangeData.binance.openInterest.toLocaleString('en-US', { minimumFractionDigits: 0, maximumFractionDigits: 0 })} contracts\n`;
-      if (exchangeData.binance.fundingRate !== null) {
-        const emoji = exchangeData.binance.fundingRate >= 0 ? '📈' : '📉';
-        futuresSection += `  ${emoji} Funding: ${exchangeData.binance.fundingRate >= 0 ? '+' : ''}${exchangeData.binance.fundingRate.toFixed(4)}%\n`;
-      }
     }
 
     if (exchangeData.bybit && exchangeData.bybit.openInterest) {
       hasFuturesData = true;
       futuresSection += `\n*Bybit Futures:*\n`;
       futuresSection += `  📦 OI: ${exchangeData.bybit.openInterest.toLocaleString('en-US', { minimumFractionDigits: 0, maximumFractionDigits: 0 })} contracts\n`;
-      if (exchangeData.bybit.fundingRate !== null) {
-        const emoji = exchangeData.bybit.fundingRate >= 0 ? '📈' : '📉';
-        futuresSection += `  ${emoji} Funding: ${exchangeData.bybit.fundingRate >= 0 ? '+' : ''}${exchangeData.bybit.fundingRate.toFixed(4)}%\n`;
-      }
     }
 
     if (!hasFuturesData) {
@@ -1010,7 +995,7 @@ ${status}
   }
 
   /**
-   * Fetch OI and Funding Rate data from exchanges
+   * Fetch OI data from exchanges
    * @param {string} symbol - Token symbol
    * @returns {Promise<Object>} Exchange data
    */
@@ -1025,17 +1010,11 @@ ${status}
     // Try Binance Futures
     try {
       const binanceSymbol = `${symbol}USDT`;
-      const [oiRes, fundingRes] = await Promise.all([
-        axios.get(`https://fapi.binance.com/fapi/v1/openInterest?symbol=${binanceSymbol}`).catch(() => null),
-        axios.get(`https://fapi.binance.com/fapi/v1/fundingRate?symbol=${binanceSymbol}&limit=2`).catch(() => null)
-      ]);
+      const oiRes = await axios.get(`https://fapi.binance.com/fapi/v1/openInterest?symbol=${binanceSymbol}`).catch(() => null);
 
       if (oiRes && oiRes.data) {
         data.binance = {
-          openInterest: parseFloat(oiRes.data.openInterest),
-          fundingRate: fundingRes && fundingRes.data && fundingRes.data.length > 0
-            ? parseFloat(fundingRes.data[0].fundingRate) * 100
-            : null
+          openInterest: parseFloat(oiRes.data.openInterest)
         };
       }
     } catch (error) {
@@ -1050,8 +1029,7 @@ ${status}
       if (tickerRes && tickerRes.data && tickerRes.data.result && tickerRes.data.result.list && tickerRes.data.result.list.length > 0) {
         const ticker = tickerRes.data.result.list[0];
         data.bybit = {
-          openInterest: parseFloat(ticker.openInterest),
-          fundingRate: ticker.fundingRate ? parseFloat(ticker.fundingRate) * 100 : null
+          openInterest: parseFloat(ticker.openInterest)
         };
       }
     } catch (error) {
@@ -1065,16 +1043,13 @@ ${status}
 
       if (contractRes && contractRes.data) {
         // Gate.io uses 'position_size' for Open Interest (in contracts)
-        // and 'funding_rate' for the funding rate (already in decimal, not percentage)
         const openInterest = contractRes.data.position_size ? parseFloat(contractRes.data.position_size) : null;
-        const fundingRate = contractRes.data.funding_rate ? parseFloat(contractRes.data.funding_rate) * 100 : null;
 
         data.gate = {
-          openInterest: openInterest,
-          fundingRate: fundingRate
+          openInterest: openInterest
         };
 
-        console.log(`[Gate] ${symbol} - OI: ${openInterest}, Funding Rate: ${fundingRate?.toFixed(4)}%`);
+        console.log(`[Gate] ${symbol} - OI: ${openInterest}`);
       }
     } catch (error) {
       console.log(`[Gate] No futures data for ${symbol}: ${error.message}`);
@@ -1137,7 +1112,7 @@ ${status}
       message += `📈 *24h Volume:* $${volInMillions.toFixed(2)}M\n`;
     }
 
-    // Fetch exchange data (OI and Funding Rate)
+    // Fetch exchange data (OI)
     message += `\n🔄 *Fetching futures data...*`;
 
     // Send initial message
@@ -1158,30 +1133,18 @@ ${status}
       hasFuturesData = true;
       futuresSection += `\n*Binance Futures:*\n`;
       futuresSection += `  OI: ${exchangeData.binance.openInterest.toLocaleString('en-US', { minimumFractionDigits: 0, maximumFractionDigits: 0 })} contracts\n`;
-      if (exchangeData.binance.fundingRate !== null) {
-        const emoji = exchangeData.binance.fundingRate >= 0 ? '📈' : '📉';
-        futuresSection += `  ${emoji} Funding Rate: ${exchangeData.binance.fundingRate >= 0 ? '+' : ''}${exchangeData.binance.fundingRate.toFixed(4)}%\n`;
-      }
     }
 
     if (exchangeData.bybit) {
       hasFuturesData = true;
       futuresSection += `\n*Bybit Futures:*\n`;
       futuresSection += `  OI: ${exchangeData.bybit.openInterest.toLocaleString('en-US', { minimumFractionDigits: 0, maximumFractionDigits: 0 })} contracts\n`;
-      if (exchangeData.bybit.fundingRate !== null) {
-        const emoji = exchangeData.bybit.fundingRate >= 0 ? '📈' : '📉';
-        futuresSection += `  ${emoji} Funding Rate: ${exchangeData.bybit.fundingRate >= 0 ? '+' : ''}${exchangeData.bybit.fundingRate.toFixed(4)}%\n`;
-      }
     }
 
     if (exchangeData.gate) {
       hasFuturesData = true;
       futuresSection += `\n*Gate Futures:*\n`;
       futuresSection += `  OI: ${exchangeData.gate.openInterest.toLocaleString('en-US', { minimumFractionDigits: 0, maximumFractionDigits: 0 })} contracts\n`;
-      if (exchangeData.gate.fundingRate !== null) {
-        const emoji = exchangeData.gate.fundingRate >= 0 ? '📈' : '📉';
-        futuresSection += `  ${emoji} Funding Rate: ${exchangeData.gate.fundingRate >= 0 ? '+' : ''}${exchangeData.gate.fundingRate.toFixed(4)}%\n`;
-      }
     }
 
     if (!hasFuturesData) {
@@ -1624,6 +1587,107 @@ ${status}
     }
 
     await this.bot.sendMessage(chatId, message, { parse_mode: 'Markdown' });
+  }
+
+  /**
+   * Handle /info command - show token info with Gate spot data
+   * @param {number} chatId - Telegram chat ID
+   * @param {string} token - Token symbol
+   */
+  async handleTokenInfo(chatId, token) {
+    const symbol = `${token}/USDT`;
+
+    // Send "fetching" message
+    const processingMsg = await this.bot.sendMessage(chatId, `🔍 Fetching data for ${symbol}...`);
+
+    try {
+      // Initialize Gate exchange to fetch data
+      const ccxt = require('ccxt');
+      const gate = new ccxt.gate({
+        enableRateLimit: true,
+        options: {
+          defaultType: 'spot'
+        }
+      });
+
+      // Fetch OHLCV data for technical analysis (200 candles)
+      const ohlcv = await gate.fetchOHLCV(symbol, '5m', undefined, 200);
+
+      if (!ohlcv || ohlcv.length < 2) {
+        await this.bot.deleteMessage(chatId, processingMsg.message_id);
+        await this.bot.sendMessage(chatId, `❌ Insufficient data for ${symbol}`);
+        return;
+      }
+
+      // Get current candle data
+      const currentCandle = ohlcv[ohlcv.length - 1];
+      const currentPrice = currentCandle[4]; // close price
+
+      // Calculate technical indicators
+      const TechnicalIndicators = require('./technicalIndicators');
+      const closes = ohlcv.map(candle => candle[4]);
+      const rsi = TechnicalIndicators.calculateRSI(closes, 14);
+      const emas = TechnicalIndicators.calculateEMAs(closes, [9]);
+      const macd = TechnicalIndicators.calculateMACD(closes);
+
+      // Delete processing message
+      await this.bot.deleteMessage(chatId, processingMsg.message_id);
+
+      // Build message
+      let message = `📊 *Gate Spot - ${symbol}*\n\n`;
+      message += `💰 *Price:* $${currentPrice.toFixed(8)}\n\n`;
+
+      // Technical indicators
+      message += `📈 *Technical Indicators:*\n`;
+
+      if (rsi !== null) {
+        const rsiEmoji = rsi > 70 ? '🔥' : rsi > 50 ? '💪' : rsi < 30 ? '❄️' : '🔻';
+        message += `• RSI(14): ${rsiEmoji} ${rsi.toFixed(2)}\n`;
+      }
+
+      if (emas.ema9 !== null) {
+        const priceVsEma9 = ((currentPrice - emas.ema9) / emas.ema9 * 100);
+        const emaEmoji = priceVsEma9 > 0 ? '✅' : '❌';
+        message += `• EMA9: $${emas.ema9.toFixed(8)}\n`;
+        message += `• Price vs EMA9: ${emaEmoji} ${priceVsEma9 > 0 ? '+' : ''}${priceVsEma9.toFixed(2)}%\n`;
+      }
+
+      if (macd !== null) {
+        const macdEmoji = macd.histogram > 0 ? '🟢' : '🔴';
+        message += `• MACD: ${macdEmoji} ${macd.histogram > 0 ? 'Bullish' : 'Bearish'}\n`;
+        message += `  - Line: ${macd.macd.toFixed(8)}\n`;
+        message += `  - Signal: ${macd.signal.toFixed(8)}\n`;
+        message += `  - Histogram: ${macd.histogram.toFixed(8)}\n`;
+      }
+
+      // Trading link
+      const gateSymbol = symbol.replace('/', '_');
+      const gateSpotLink = `https://www.gate.io/trade/${gateSymbol}`;
+      message += `\n🔗 [Trade on Gate.io](${gateSpotLink})\n`;
+
+      message += `\n⏰ ${new Date().toLocaleString('en-US', { timeZone: 'Asia/Bangkok', hour12: false })} (UTC+7)`;
+
+      await this.bot.sendMessage(chatId, message, {
+        parse_mode: 'Markdown',
+        disable_web_page_preview: true
+      });
+
+    } catch (error) {
+      await this.bot.deleteMessage(chatId, processingMsg.message_id);
+
+      if (error.message.includes('does not have market symbol')) {
+        await this.bot.sendMessage(chatId,
+          `❌ Token ${symbol} not found on Gate.io spot market.\n\n` +
+          'Please check the symbol and try again.',
+          { parse_mode: 'Markdown' }
+        );
+      } else {
+        await this.bot.sendMessage(chatId,
+          `❌ Error fetching data for ${symbol}:\n\`${error.message}\``,
+          { parse_mode: 'Markdown' }
+        );
+      }
+    }
   }
 
   /**

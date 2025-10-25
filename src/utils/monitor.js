@@ -212,7 +212,7 @@ class VolumeMonitor extends EventEmitter {
             },
             marketCap: data.marketCap,
             indicators: data.indicators,
-            fundingRate: data.fundingRate,
+            uptrend: data.uptrend,
             isFavorite: isFavorite,
             threshold: spikeThreshold,
             timestamp: Date.now(),

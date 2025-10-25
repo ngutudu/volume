@@ -1,89 +1,6 @@
 const ccxt = require('ccxt');
 const MarketCapFetcher = require('../utils/marketCapFetcher');
-
-/**
- * Calculate RSI (Relative Strength Index)
- * @param {Array} closes - Array of closing prices
- * @param {number} period - RSI period (default 14)
- * @returns {number|null} RSI value
- */
-function calculateRSI(closes, period = 14) {
-  if (closes.length < period + 1) return null;
-
-  let gains = 0;
-  let losses = 0;
-
-  // Calculate initial average gain/loss
-  for (let i = 1; i <= period; i++) {
-    const change = closes[i] - closes[i - 1];
-    if (change > 0) gains += change;
-    else losses += Math.abs(change);
-  }
-
-  let avgGain = gains / period;
-  let avgLoss = losses / period;
-
-  // Calculate smoothed RS for remaining periods
-  for (let i = period + 1; i < closes.length; i++) {
-    const change = closes[i] - closes[i - 1];
-    if (change > 0) {
-      avgGain = (avgGain * (period - 1) + change) / period;
-      avgLoss = (avgLoss * (period - 1)) / period;
-    } else {
-      avgGain = (avgGain * (period - 1)) / period;
-      avgLoss = (avgLoss * (period - 1) + Math.abs(change)) / period;
-    }
-  }
-
-  if (avgLoss === 0) return 100;
-  const rs = avgGain / avgLoss;
-  return 100 - (100 / (1 + rs));
-}
-
-/**
- * Calculate EMA (Exponential Moving Average)
- * @param {Array} data - Array of values
- * @param {number} period - EMA period
- * @returns {number|null} EMA value
- */
-function calculateEMA(data, period) {
-  if (data.length < period) return null;
-
-  const multiplier = 2 / (period + 1);
-  let ema = data.slice(0, period).reduce((sum, val) => sum + val, 0) / period;
-
-  for (let i = period; i < data.length; i++) {
-    ema = (data[i] - ema) * multiplier + ema;
-  }
-
-  return ema;
-}
-
-/**
- * Calculate MACD (Moving Average Convergence Divergence)
- * @param {Array} closes - Array of closing prices
- * @returns {Object|null} MACD values {macd, signal, histogram}
- */
-function calculateMACD(closes) {
-  if (closes.length < 26) return null;
-
-  const ema12 = calculateEMA(closes, 12);
-  const ema26 = calculateEMA(closes, 26);
-
-  if (ema12 === null || ema26 === null) return null;
-
-  const macd = ema12 - ema26;
-
-  // Calculate signal line (9-period EMA of MACD)
-  // For simplicity, we'll return the MACD value without signal line for now
-  // A proper implementation would need to track MACD history
-
-  return {
-    macd: macd,
-    signal: null,
-    histogram: null
-  };
-}
+const TechnicalIndicators = require('../utils/technicalIndicators');
 
 class BybitTracker {
   constructor(config, cmcApiKey, timeframe = '5m') {
@@ -111,8 +28,8 @@ class BybitTracker {
       // Convert to perpetual symbol if needed
       const perpSymbol = symbol.includes(':') ? symbol : `${symbol}:USDT`;
 
-      // Fetch OHLCV data for configured timeframe (30 candles for RSI/MACD calculation)
-      const ohlcv = await this.exchange.fetchOHLCV(perpSymbol, this.timeframe, undefined, 30);
+      // Fetch OHLCV data for configured timeframe (200 candles for full EMA/RSI/MACD analysis)
+      const ohlcv = await this.exchange.fetchOHLCV(perpSymbol, this.timeframe, undefined, 200);
 
       if (!ohlcv || ohlcv.length < 2) {
         throw new Error(`Insufficient data available for ${symbol}`);
@@ -139,20 +56,15 @@ class BybitTracker {
         ? ((candle2VolumeUSDT - candle1VolumeUSDT) / candle1VolumeUSDT) * 100
         : 0;
 
-      // Fetch Open Interest and Funding Rate data
+      // Fetch Open Interest data
       let previousOI = this.oiCache.get(symbol) || null;
       let currentOI = null;
       let oiChange = null;
       let oiChangePercent = null;
-      let fundingRate = null;
 
       try {
         const openInterest = await this.exchange.fetchOpenInterest(perpSymbol);
         currentOI = openInterest?.openInterestAmount || openInterest?.openInterestValue || null;
-
-        // Fetch funding rate
-        const fundingRateData = await this.exchange.fetchFundingRate(perpSymbol);
-        fundingRate = fundingRateData?.fundingRate || null;
 
         // Store current OI for next comparison
         if (currentOI) {
@@ -162,12 +74,8 @@ class BybitTracker {
           }
           this.oiCache.set(symbol, currentOI);
         }
-
-        if (fundingRate !== null) {
-          console.log(`[${this.name}] ${symbol} Funding Rate: ${(fundingRate * 100).toFixed(4)}%`);
-        }
       } catch (oiError) {
-        // OI or funding rate not available for this symbol
+        // OI not available for this symbol
         console.log(`Futures data not available for ${symbol} on ${this.name}: ${oiError.message}`);
       }
 
@@ -179,8 +87,10 @@ class BybitTracker {
 
       // Calculate technical indicators
       const closes = ohlcv.map(candle => candle[4]);
-      const rsi = calculateRSI(closes, 14);
-      const macd = calculateMACD(closes);
+      const rsi = TechnicalIndicators.calculateRSI(closes, 14);
+      const macd = TechnicalIndicators.calculateMACD(closes);
+      const emas = TechnicalIndicators.calculateEMAs(closes, [9, 21, 50, 200]);
+      const uptrendAnalysis = TechnicalIndicators.detectUptrend(closes);
 
       return {
         exchange: this.name,
@@ -244,11 +154,15 @@ class BybitTracker {
         // Technical indicators
         indicators: {
           rsi: rsi,
-          macd: macd
+          macd: macd,
+          ema9: emas.ema9,
+          ema21: emas.ema21,
+          ema50: emas.ema50,
+          ema200: emas.ema200
         },
 
-        // Funding rate
-        fundingRate: fundingRate,
+        // Uptrend analysis
+        uptrend: uptrendAnalysis,
 
         // Volume and OI comparison
         comparison: {
