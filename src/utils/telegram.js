@@ -100,6 +100,17 @@ class TelegramNotifier {
       }
     });
 
+    // Listen for /list_network command - show all networks
+    this.bot.onText(/\/list_network/, async (msg) => {
+      const chatId = msg.chat.id;
+      try {
+        await this.handleListNetworks(chatId);
+      } catch (error) {
+        console.error('Error handling list_network command:', error);
+        await this.bot.sendMessage(chatId, `❌ Error: ${error.message}`);
+      }
+    });
+
     // Handle callback queries from inline buttons
     this.bot.on('callback_query', async (query) => {
       try {
@@ -727,6 +738,36 @@ ${status}
 
       await this.bot.deleteMessage(chatId, query.message.message_id);
       await this.sendTokensWithButtons(chatId, month, currentYear, tokens);
+      await this.bot.answerCallbackQuery(query.id);
+
+    } else if (data.startsWith('network_more_')) {
+      // Show more tokens for a network: network_more_CHAINNAME_OFFSET
+      const parts = data.substring(13).split('_'); // Remove 'network_more_' prefix
+      const offset = parseInt(parts.pop()); // Last part is offset
+      const chainName = parts.join('_'); // Rejoin in case chain name has underscores
+      await this.showTokensByNetwork(chatId, query.message.message_id, chainName, offset);
+      await this.bot.answerCallbackQuery(query.id);
+
+    } else if (data.startsWith('network_')) {
+      // Show tokens for a specific network: network_CHAINNAME
+      const chainName = data.substring(8); // Remove 'network_' prefix
+      await this.showTokensByNetwork(chatId, query.message.message_id, chainName);
+      await this.bot.answerCallbackQuery(query.id);
+
+    } else if (data.startsWith('nettoken_')) {
+      // Show token info from network view: nettoken_INDEX
+      const parts = data.split('_');
+      const tokenIndex = parseInt(parts[1]);
+
+      if (this.networkTokensCache && tokenIndex < this.networkTokensCache.length) {
+        await this.showNetworkTokenInfo(chatId, query.message.message_id, tokenIndex);
+      }
+      await this.bot.answerCallbackQuery(query.id);
+
+    } else if (data === 'back_networks') {
+      // Go back to network list
+      await this.bot.deleteMessage(chatId, query.message.message_id);
+      await this.handleListNetworks(chatId);
       await this.bot.answerCallbackQuery(query.id);
     }
   }
@@ -1587,6 +1628,359 @@ ${status}
     }
 
     await this.bot.sendMessage(chatId, message, { parse_mode: 'Markdown' });
+  }
+
+  /**
+   * Handle /list_network command - show all available networks
+   * @param {number} chatId - Telegram chat ID
+   */
+  async handleListNetworks(chatId) {
+    if (!this.cexFilter) {
+      await this.bot.sendMessage(chatId, '❌ CEX filter not available');
+      return;
+    }
+
+    // Send "processing" message
+    const processingMsg = await this.bot.sendMessage(chatId, `🔍 Loading networks...`);
+
+    // Ensure Binance Alpha cache is fresh
+    await this.cexFilter.ensureFreshCache('binance');
+
+    // Get all unique chain names from Binance Alpha
+    const chainNames = new Set();
+    for (const [symbol, metadata] of this.cexFilter.metadata.binance.entries()) {
+      if (metadata.chainName) {
+        chainNames.add(metadata.chainName);
+      }
+    }
+
+    // Convert to array and sort
+    const networks = Array.from(chainNames).sort();
+
+    // Delete processing message
+    await this.bot.deleteMessage(chatId, processingMsg.message_id);
+
+    if (networks.length === 0) {
+      await this.bot.sendMessage(chatId, '❌ No networks found');
+      return;
+    }
+
+    // Build message
+    let message = `⛓️ *Binance Alpha Networks*\n\n`;
+    message += `Found *${networks.length}* network(s)\n`;
+    message += `Click a network to view tokens\n\n`;
+    message += `⏰ ${new Date().toLocaleString('en-US', { timeZone: 'Asia/Bangkok', hour12: false })} (UTC+7)`;
+
+    // Create inline keyboard buttons (3 per row)
+    const buttons = [];
+    for (let i = 0; i < networks.length; i += 3) {
+      const rowButtons = [];
+      for (let j = 0; j < 3 && (i + j) < networks.length; j++) {
+        const network = networks[i + j];
+        rowButtons.push({
+          text: network,
+          callback_data: `network_${network}`
+        });
+      }
+      buttons.push(rowButtons);
+    }
+
+    await this.bot.sendMessage(chatId, message, {
+      parse_mode: 'Markdown',
+      disable_web_page_preview: true,
+      reply_markup: {
+        inline_keyboard: buttons
+      }
+    });
+  }
+
+  /**
+   * Show tokens for a specific network
+   * @param {number} chatId - Chat ID
+   * @param {number} messageId - Message ID to edit
+   * @param {string} chainName - Chain/network name
+   * @param {number} offset - Starting offset (default 0)
+   */
+  async showTokensByNetwork(chatId, messageId, chainName, offset = 0) {
+    if (!this.cexFilter) {
+      return;
+    }
+
+    // Update message to show loading
+    await this.bot.editMessageText(`🔍 Loading tokens for ${chainName}...`, {
+      chat_id: chatId,
+      message_id: messageId
+    });
+
+    // Ensure cache is fresh
+    await this.cexFilter.ensureFreshCache('binance');
+
+    // Get all tokens for this network
+    const tokens = [];
+    for (const [symbol, metadata] of this.cexFilter.metadata.binance.entries()) {
+      if (metadata.chainName === chainName) {
+        tokens.push({
+          symbol: metadata.symbol,
+          name: metadata.name,
+          chainName: metadata.chainName,
+          contractAddress: metadata.contractAddress,
+          price: metadata.price ? parseFloat(metadata.price) : null,
+          percentChange24h: metadata.percentChange24h ? parseFloat(metadata.percentChange24h) : null,
+          marketCap: metadata.marketCap ? parseFloat(metadata.marketCap) : null,
+          listingTime: metadata.listingTime,
+          listingDate: metadata.listingTime ? new Date(metadata.listingTime).toLocaleString('en-US', {
+            timeZone: 'Asia/Bangkok',
+            year: 'numeric',
+            month: '2-digit',
+            day: '2-digit',
+            hour: '2-digit',
+            minute: '2-digit',
+            hour12: false
+          }) : null
+        });
+      }
+    }
+
+    if (tokens.length === 0) {
+      await this.bot.editMessageText(`❌ No tokens found for ${chainName}`, {
+        chat_id: chatId,
+        message_id: messageId,
+        reply_markup: {
+          inline_keyboard: [[
+            { text: '← Back to Networks', callback_data: 'back_networks' }
+          ]]
+        }
+      });
+      return;
+    }
+
+    // Sort by listing time (newest first)
+    tokens.sort((a, b) => (b.listingTime || 0) - (a.listingTime || 0));
+
+    // Store in cache for callback
+    this.networkTokensCache = tokens;
+    this.currentNetwork = chainName;
+
+    // Get tokens for current page
+    const displayTokens = tokens.slice(offset, offset + 20);
+
+    // Build message
+    let message = `⛓️ *${chainName} Tokens*\n\n`;
+    message += `Total: *${tokens.length}* token(s)\n`;
+    if (tokens.length > 20) {
+      message += `Showing: ${offset + 1}-${Math.min(offset + 20, tokens.length)}\n`;
+    }
+    message += `Click a token to view details\n\n`;
+    message += `⏰ ${new Date().toLocaleString('en-US', { timeZone: 'Asia/Bangkok', hour12: false })} (UTC+7)`;
+
+    // Create inline keyboard buttons (4 per row)
+    const buttons = [];
+
+    for (let i = 0; i < displayTokens.length; i += 4) {
+      const rowButtons = [];
+      for (let j = 0; j < 4 && (i + j) < displayTokens.length; j++) {
+        const token = displayTokens[i + j];
+        const globalIndex = offset + i + j;
+        rowButtons.push({
+          text: `${globalIndex + 1}. ${token.symbol}`,
+          callback_data: `nettoken_${globalIndex}`
+        });
+      }
+      buttons.push(rowButtons);
+    }
+
+    // Add More button if there are more tokens
+    if (offset + 20 < tokens.length) {
+      buttons.push([{
+        text: `📋 More (${tokens.length - offset - 20} remaining)`,
+        callback_data: `network_more_${chainName}_${offset + 20}`
+      }]);
+    }
+
+    // Add back button
+    buttons.push([{
+      text: '← Back to Networks',
+      callback_data: 'back_networks'
+    }]);
+
+    await this.bot.editMessageText(message, {
+      chat_id: chatId,
+      message_id: messageId,
+      parse_mode: 'Markdown',
+      disable_web_page_preview: true,
+      reply_markup: {
+        inline_keyboard: buttons
+      }
+    });
+  }
+
+  /**
+   * Show detailed info for a token from network view
+   * @param {number} chatId - Chat ID
+   * @param {number} messageId - Message ID to edit
+   * @param {number} tokenIndex - Token index in cache
+   */
+  async showNetworkTokenInfo(chatId, messageId, tokenIndex) {
+    if (!this.networkTokensCache || tokenIndex >= this.networkTokensCache.length) {
+      return;
+    }
+
+    const token = this.networkTokensCache[tokenIndex];
+
+    // Update message to show loading
+    await this.bot.editMessageText(`🔍 Fetching data for ${token.symbol}...`, {
+      chat_id: chatId,
+      message_id: messageId
+    });
+
+    try {
+      // Fetch live data from Gate.io
+      const symbol = `${token.symbol}/USDT`;
+      const ccxt = require('ccxt');
+      const gate = new ccxt.gate({
+        enableRateLimit: true,
+        options: {
+          defaultType: 'spot'
+        }
+      });
+
+      // Fetch OHLCV data for technical analysis
+      const ohlcv = await gate.fetchOHLCV(symbol, '5m', undefined, 200);
+
+      let technicalSection = '';
+      if (ohlcv && ohlcv.length >= 2) {
+        const currentCandle = ohlcv[ohlcv.length - 1];
+        const currentPrice = currentCandle[4];
+
+        // Calculate technical indicators
+        const TechnicalIndicators = require('./technicalIndicators');
+        const closes = ohlcv.map(candle => candle[4]);
+        const rsi = TechnicalIndicators.calculateRSI(closes, 14);
+        const emas = TechnicalIndicators.calculateEMAs(closes, [9]);
+        const macd = TechnicalIndicators.calculateMACD(closes);
+
+        technicalSection = `\n\n📊 *Gate Spot Data:*\n`;
+        technicalSection += `💰 Price: $${currentPrice.toFixed(8)}\n`;
+
+        if (rsi !== null) {
+          const rsiEmoji = rsi > 70 ? '🔥' : rsi > 50 ? '💪' : rsi < 30 ? '❄️' : '🔻';
+          technicalSection += `• RSI(14): ${rsiEmoji} ${rsi.toFixed(2)}\n`;
+        }
+
+        if (emas.ema9 !== null) {
+          technicalSection += `• EMA9: $${emas.ema9.toFixed(8)}\n`;
+          const priceVsEma9 = ((currentPrice - emas.ema9) / emas.ema9 * 100);
+          const emaEmoji = priceVsEma9 > 0 ? '✅' : '❌';
+          technicalSection += `• Price vs EMA9: ${emaEmoji} ${priceVsEma9 > 0 ? '+' : ''}${priceVsEma9.toFixed(2)}%\n`;
+        }
+
+        if (macd !== null) {
+          const macdEmoji = macd.histogram > 0 ? '🟢' : '🔴';
+          technicalSection += `• MACD: ${macdEmoji} ${macd.histogram > 0 ? 'Bullish' : 'Bearish'}\n`;
+        }
+      }
+
+      // Build message
+      let message = `⛓️ *${token.chainName} - ${token.symbol}*\n\n`;
+
+      if (token.name && token.symbol !== token.name) {
+        message += `📝 *Name:* ${token.name}\n`;
+      }
+
+      if (token.listingDate) {
+        message += `📅 *Listed:* ${token.listingDate} (UTC+7)\n`;
+      }
+
+      if (token.marketCap !== null && token.marketCap > 0) {
+        const mcInMillions = token.marketCap / 1_000_000;
+        message += `💰 *Market Cap:* $${mcInMillions.toFixed(2)}M\n`;
+      }
+
+      if (token.percentChange24h !== null) {
+        const emoji = token.percentChange24h >= 0 ? '📈' : '📉';
+        message += `${emoji} *24h Change:* ${token.percentChange24h >= 0 ? '+' : ''}${token.percentChange24h.toFixed(2)}%\n`;
+      }
+
+      message += technicalSection;
+
+      // Add contract address with explorer link
+      if (token.contractAddress) {
+        const explorerLink = this.getBlockchainExplorerLink(token.chainName, token.contractAddress);
+        if (explorerLink) {
+          message += `\n📄 *Contract:* [View](${explorerLink})\n`;
+        }
+      }
+
+      // Add trading links
+      const gateSymbol = token.symbol.replace('/', '_') + '_USDT';
+      const gateSpotLink = `https://www.gate.io/trade/${gateSymbol}`;
+      message += `\n🔗 [Trade on Gate.io](${gateSpotLink})\n`;
+
+      message += `\n⏰ ${new Date().toLocaleString('en-US', { timeZone: 'Asia/Bangkok', hour12: false })} (UTC+7)`;
+
+      // Back button
+      const keyboard = {
+        inline_keyboard: [[
+          { text: `← Back to ${this.currentNetwork}`, callback_data: `network_${this.currentNetwork}` }
+        ]]
+      };
+
+      await this.bot.editMessageText(message, {
+        chat_id: chatId,
+        message_id: messageId,
+        parse_mode: 'Markdown',
+        disable_web_page_preview: true,
+        reply_markup: keyboard
+      });
+
+    } catch (error) {
+      // If Gate.io data fetch fails, show basic info
+      let message = `⛓️ *${token.chainName} - ${token.symbol}*\n\n`;
+
+      if (token.name && token.symbol !== token.name) {
+        message += `📝 *Name:* ${token.name}\n`;
+      }
+
+      if (token.listingDate) {
+        message += `📅 *Listed:* ${token.listingDate} (UTC+7)\n`;
+      }
+
+      if (token.marketCap !== null && token.marketCap > 0) {
+        const mcInMillions = token.marketCap / 1_000_000;
+        message += `💰 *Market Cap:* $${mcInMillions.toFixed(2)}M\n`;
+      }
+
+      if (token.percentChange24h !== null) {
+        const emoji = token.percentChange24h >= 0 ? '📈' : '📉';
+        message += `${emoji} *24h Change:* ${token.percentChange24h >= 0 ? '+' : ''}${token.percentChange24h.toFixed(2)}%\n`;
+      }
+
+      message += `\n⚠️ Gate.io data not available\n`;
+
+      // Add contract address
+      if (token.contractAddress) {
+        const explorerLink = this.getBlockchainExplorerLink(token.chainName, token.contractAddress);
+        if (explorerLink) {
+          message += `\n📄 *Contract:* [View](${explorerLink})\n`;
+        }
+      }
+
+      message += `\n⏰ ${new Date().toLocaleString('en-US', { timeZone: 'Asia/Bangkok', hour12: false })} (UTC+7)`;
+
+      const keyboard = {
+        inline_keyboard: [[
+          { text: `← Back to ${this.currentNetwork}`, callback_data: `network_${this.currentNetwork}` }
+        ]]
+      };
+
+      await this.bot.editMessageText(message, {
+        chat_id: chatId,
+        message_id: messageId,
+        parse_mode: 'Markdown',
+        disable_web_page_preview: true,
+        reply_markup: keyboard
+      });
+    }
   }
 
   /**

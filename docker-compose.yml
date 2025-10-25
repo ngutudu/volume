@@ -1,0 +1,16 @@
+version: '3.8'
+
+services:
+  ultimate-bot:
+    build: .
+    container_name: ultimate-bot
+    restart: unless-stopped
+    env_file:
+      - .env
+    volumes:
+      - ./config:/usr/src/app/config
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"

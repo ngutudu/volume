@@ -1,0 +1,37 @@
+services:
+  - type: web
+    name: ultimate-bot
+    env: node
+    buildCommand: npm install
+    startCommand: npm start
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: TELEGRAM_BOT_TOKEN
+        sync: false
+      - key: TELEGRAM_CHAT_ID
+        sync: false
+      - key: GATE_API_KEY
+        sync: false
+      - key: GATE_API_SECRET
+        sync: false
+      - key: TELEGRAM_ENABLED
+        value: true
+      - key: GATE_ENABLED
+        value: true
+      - key: LOG_LEVEL
+        value: info
+      - key: UPDATE_INTERVAL
+        value: 60000
+      - key: TIMEFRAME
+        value: 5m
+      - key: TRACK_ALL_TOKENS
+        value: true
+      - key: MIN_VOLUME_24H
+        value: 1000000
+      - key: MAX_TOKENS
+        value: 99999
+      - key: VOLUME_SPIKE_THRESHOLD
+        value: 300
+      - key: MIN_VOLUME_USDT_ALERT
+        value: 0
