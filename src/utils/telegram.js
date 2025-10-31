@@ -325,8 +325,7 @@ class TelegramNotifier {
 
       // Uptrend status
       if (uptrend && uptrend.isUptrend) {
-        const trendEmoji = uptrend.strength === 'STRONG' ? '🚀' : '📈';
-        parts.push(`${trendEmoji} ${uptrend.strength} UPTREND (${uptrend.confidence}%)`);
+        parts.push(`${uptrend.strength} UPTREND (${uptrend.confidence}%)`);
       }
 
       // RSI
