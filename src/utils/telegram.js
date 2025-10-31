@@ -256,11 +256,18 @@ class TelegramNotifier {
       }
     }
 
-    // Use special emoji for favorite tokens
-    const emoji = isFavorite ? '⭐ 🚀' : '🚀';
-    const priceEmoji = comparison.priceChangePercent > 0 ? '📈' : '📉';
+    // Determine if this is an exceptional alert based on multiple criteria
+    // Exceptional: RSI >= 78 AND current volume > 100K
+    const isExceptional = indicators?.rsi >= 78 && current?.volumeUSDT > 100000;
+
+    // Use special emoji based on conditions
+    const baseEmoji = isExceptional ? '🚀🚀🚀' : '🚀';
+    const emoji = isFavorite ? `⭐ ${baseEmoji}` : baseEmoji;
     const favoriteTag = isFavorite ? ' *[⭐ FAVORITE]*' : '';
     const exchangeTag = exchangeListings.length > 0 ? ` *[🟡 ${exchangeListings.join(', ')}]*` : '';
+
+    // TODO: Implement token appearance tracking in 24h
+    const timeCount = 1; // Placeholder - needs implementation for actual count
 
     // Format Binance Alpha listing date
     let binanceListingSection = '';
@@ -286,82 +293,55 @@ class TelegramNotifier {
     const kucoinSymbol = symbol.replace('/', '-');
     const kucoinSpotLink = `https://www.kucoin.com/trade/${kucoinSymbol}`;
 
-    // OI section removed as per user request
+    // Format volume with K suffix for thousands
+    const formatVolume = (vol) => {
+      if (vol >= 1000) {
+        return `${(vol / 1000).toFixed(0)}K`;
+      }
+      return vol.toFixed(0);
+    };
 
-    // Format market cap if available
-    let marketCapSection = '';
-    if (marketCap) {
-      const marketCapBillions = marketCap / 1_000_000_000;
-      marketCapSection = `
-💰 *Market Cap:*
-• $${marketCapBillions.toFixed(2)}B
-`;
-    }
-
-    // Technical indicators and trend section
-    let indicatorsSection = '';
+    // Technical Analysis - compact format
+    let technicalAnalysis = '';
     if (indicators || uptrend) {
-      indicatorsSection = '\n📊 *Technical Analysis:*';
+      const parts = [];
 
       // Uptrend status
-      if (uptrend) {
-        const trendEmoji = uptrend.isUptrend
-          ? (uptrend.strength === 'STRONG' ? '🚀' : '📈')
-          : '📉';
-        const trendText = uptrend.isUptrend
-          ? `${uptrend.strength} UPTREND (${uptrend.confidence}%)`
-          : `No Uptrend (${uptrend.confidence}%)`;
-        indicatorsSection += `\n• Trend: ${trendEmoji} ${trendText}`;
+      if (uptrend && uptrend.isUptrend) {
+        const trendEmoji = uptrend.strength === 'STRONG' ? '🚀' : '📈';
+        parts.push(`${trendEmoji} ${uptrend.strength} UPTREND (${uptrend.confidence}%)`);
       }
 
-      // Key indicators
-      if (indicators) {
-        if (indicators.rsi !== null && indicators.rsi !== undefined) {
-          const rsiEmoji = indicators.rsi > 70 ? '🔥' : indicators.rsi > 50 ? '💪' : '🔻';
-          indicatorsSection += `\n• RSI(14): ${rsiEmoji} ${indicators.rsi.toFixed(2)}`;
-        }
-        if (indicators.ema9 !== null && current?.close) {
-          const priceVsEma9 = ((current.close - indicators.ema9) / indicators.ema9 * 100);
-          const emaEmoji = priceVsEma9 > 0 ? '✅' : '❌';
-          indicatorsSection += `\n• Price vs EMA9: ${emaEmoji} ${priceVsEma9 > 0 ? '+' : ''}${priceVsEma9.toFixed(2)}%`;
-        }
-        if (indicators.macd) {
-          const macdEmoji = indicators.macd.histogram > 0 ? '🟢' : '🔴';
-          indicatorsSection += `\n• MACD: ${macdEmoji} ${indicators.macd.histogram > 0 ? 'Bullish' : 'Bearish'}`;
-        }
+      // RSI
+      if (indicators?.rsi !== null && indicators?.rsi !== undefined) {
+        const rsiEmoji = indicators.rsi > 70 ? '🔥' : indicators.rsi > 50 ? '💪' : '🔻';
+        parts.push(`RSI(14): ${rsiEmoji} ${indicators.rsi.toFixed(2)}`);
       }
-      indicatorsSection += '\n';
-    }
 
-    // Build links section
-    let linksSection = `
-🔗 *CEX Trading:*
-• Gate: [Spot](${gateSpotLink}) | [Futures](${gatePerpsLink})
-• Kucoin: [Spot](${kucoinSpotLink})`;
+      // Price vs EMA9
+      if (indicators?.ema9 !== null && current?.close) {
+        const priceVsEma9 = ((current.close - indicators.ema9) / indicators.ema9 * 100);
+        const emaEmoji = priceVsEma9 > 0 ? '✅' : '❌';
+        parts.push(`Price vs EMA9: ${emaEmoji} ${priceVsEma9 > 0 ? '+' : ''}${priceVsEma9.toFixed(2)}%`);
+      }
 
-    // Add DEX screener link if available
-    if (dexScreenerLink) {
-      linksSection += `\n\n🔗 *DEX Charts:*\n• [DEXScreener](${dexScreenerLink})`;
+      // MACD
+      if (indicators?.macd) {
+        const macdEmoji = indicators.macd.histogram > 0 ? '🟢' : '🔴';
+        const macdTrend = indicators.macd.histogram > 0 ? 'Bullish' : 'Bearish';
+        parts.push(`MACD: ${macdEmoji} ${macdTrend}`);
+      }
+
+      if (parts.length > 0) {
+        technicalAnalysis = parts.join(' | ');
+      }
     }
 
     const message = `
-${emoji} *VOLUME SPIKE ALERT!*${favoriteTag}${exchangeTag}
-
-*Token:* \`${symbol}\`${binanceListingSection}
-
-*📊 Volume (${this.getTimeframeLabel(this.timeframe)} Candles):*
-• Previous: $${previous.volumeUSDT?.toLocaleString('en-US', { minimumFractionDigits: 0, maximumFractionDigits: 0 })}
-• Current: $${current.volumeUSDT?.toLocaleString('en-US', { minimumFractionDigits: 0, maximumFractionDigits: 0 })}
-• Change: *+${comparison.volumeChangePercentUSDT?.toFixed(2)}%* ✅
-
-${priceEmoji} *Price Change:*
-• Previous: $${previous.close?.toFixed(6)}
-• Current: $${current.close?.toFixed(6)}
-• Change: *${comparison.priceChangePercent >= 0 ? '+' : ''}${comparison.priceChangePercent?.toFixed(2)}%*
-${marketCapSection}${indicatorsSection}
-${linksSection}
-
-⏰ ${new Date().toLocaleString('en-US', { timeZone: 'Asia/Bangkok', hour12: false })} (UTC+7)
+${baseEmoji}${timeCount}x ${symbol.replace('/USDT', '')} - $${current.close?.toFixed(6)} - ⏰ ${new Date().toLocaleString('en-US', { timeZone: 'Asia/Bangkok', month: '2-digit', day: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false })} (UTC+7)
+📊 Volume (${this.getTimeframeLabel(this.timeframe)} Candles): ${formatVolume(previous.volumeUSDT)} - ${formatVolume(current.volumeUSDT)} (+${comparison.volumeChangePercentUSDT?.toFixed(2)}%)
+📈 Price Change:  $${previous.close?.toFixed(6)} - $${current.close?.toFixed(6)} (${comparison.priceChangePercent >= 0 ? '+' : ''}${comparison.priceChangePercent?.toFixed(2)}%)
+📊 Technical Analysis: ${technicalAnalysis}
     `.trim();
 
     return await this.sendMessage(message);
