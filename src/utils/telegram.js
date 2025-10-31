@@ -256,12 +256,29 @@ class TelegramNotifier {
       }
     }
 
-    // Determine if this is an exceptional alert based on multiple criteria
-    // Exceptional: RSI >= 78 AND current volume > 100K
-    const isExceptional = indicators?.rsi >= 78 && current?.volumeUSDT > 100000;
+    // Build rocket emoji based on technical indicators
+    // Start with no rockets, each condition adds one 🚀
+    let rocketCount = 0;
 
-    // Use special emoji based on conditions
-    const baseEmoji = isExceptional ? '🚀🚀🚀' : '🚀';
+    // Condition 1: Volume > 100K
+    if (current?.volumeUSDT > 100000) {
+      rocketCount++;
+    }
+
+    // Condition 2: RSI > 78
+    if (indicators?.rsi > 78) {
+      rocketCount++;
+    }
+
+    // Condition 3: Price vs EMA9 > 0 AND MACD Bullish
+    const priceAboveEma9 = indicators?.ema9 && current?.close && (current.close > indicators.ema9);
+    const macdBullish = indicators?.macd && indicators.macd.histogram > 0;
+    if (priceAboveEma9 && macdBullish) {
+      rocketCount++;
+    }
+
+    // Generate rocket emoji string based on count (0 to 3 rockets)
+    const baseEmoji = '🚀'.repeat(rocketCount);
     const emoji = isFavorite ? `⭐ ${baseEmoji}` : baseEmoji;
     const favoriteTag = isFavorite ? ' *[⭐ FAVORITE]*' : '';
     const exchangeTag = exchangeListings.length > 0 ? ` *[🟡 ${exchangeListings.join(', ')}]*` : '';
