@@ -341,7 +341,9 @@ class TelegramNotifier {
 ${baseEmoji}${timeCount}x ${symbol.replace('/USDT', '')} - $${current.close?.toFixed(6)} - ⏰ ${new Date().toLocaleString('en-US', { timeZone: 'Asia/Bangkok', month: '2-digit', day: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false })} (UTC+7)
 📊 Volume (${this.getTimeframeLabel(this.timeframe)} Candles): ${formatVolume(previous.volumeUSDT)} - ${formatVolume(current.volumeUSDT)} (+${comparison.volumeChangePercentUSDT?.toFixed(2)}%)
 📈 Price Change:  $${previous.close?.toFixed(6)} - $${current.close?.toFixed(6)} (${comparison.priceChangePercent >= 0 ? '+' : ''}${comparison.priceChangePercent?.toFixed(2)}%)
-📊 Technical Analysis: ${technicalAnalysis}
+📊 ${technicalAnalysis}
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
     `.trim();
 
     return await this.sendMessage(message);
