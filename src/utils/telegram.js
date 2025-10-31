@@ -1977,6 +1977,16 @@ ${status}
     const processingMsg = await this.bot.sendMessage(chatId, `🔍 Fetching data for ${symbol}...`);
 
     try {
+      // Check Binance Alpha listing info
+      let binanceAlphaInfo = null;
+      if (this.cexFilter) {
+        try {
+          binanceAlphaInfo = await this.cexFilter.getBinanceAlphaInfo(symbol);
+        } catch (error) {
+          console.log(`[Info] No Binance Alpha data for ${symbol}`);
+        }
+      }
+
       // Initialize Gate exchange to fetch data
       const ccxt = require('ccxt');
       const gate = new ccxt.gate({
@@ -2011,6 +2021,19 @@ ${status}
 
       // Build message
       let message = `📊 *Gate Spot - ${symbol}*\n\n`;
+
+      // Add Binance Alpha listing info if available
+      if (binanceAlphaInfo) {
+        message += `🟡 *Binance Alpha*\n`;
+        if (binanceAlphaInfo.listingDate) {
+          message += `• Listed: ${binanceAlphaInfo.listingDate} (UTC+7)\n`;
+        }
+        if (binanceAlphaInfo.chainName) {
+          message += `• Chain: ${binanceAlphaInfo.chainName}\n`;
+        }
+        message += `\n`;
+      }
+
       message += `💰 *Price:* $${currentPrice.toFixed(8)}\n\n`;
 
       // Technical indicators
