@@ -34,6 +34,21 @@ class TelegramNotifier {
   }
 
   /**
+   * Calculate days since Binance Alpha listing
+   * @param {number} listingTime - Listing timestamp in milliseconds
+   * @returns {number} Days since listing
+   */
+  getDaysSinceListing(listingTime) {
+    if (!listingTime) return null;
+
+    const now = Date.now();
+    const diff = now - listingTime;
+    const days = Math.floor(diff / (1000 * 60 * 60 * 24));
+
+    return days;
+  }
+
+  /**
    * Increment and get token appearance count for today
    * @param {string} symbol - Token symbol
    * @returns {number} Count of appearances today
@@ -325,6 +340,30 @@ class TelegramNotifier {
     // Track token appearance count for today (UTC+7 timezone)
     const timeCount = this.incrementTokenCount(symbol);
 
+    // Calculate days since Binance Alpha listing
+    let daysSinceListing = null;
+    let listingDaysText = '';
+    if (binanceAlphaInfo && binanceAlphaInfo.listingTime) {
+      daysSinceListing = this.getDaysSinceListing(binanceAlphaInfo.listingTime);
+
+      // Format listing date as MM/DD/YYYY
+      const listingDate = new Date(binanceAlphaInfo.listingTime);
+      const formattedListingDate = listingDate.toLocaleString('en-US', {
+        timeZone: 'Asia/Bangkok',
+        month: '2-digit',
+        day: '2-digit',
+        year: 'numeric'
+      }).split(',')[0]; // Get only date part (MM/DD/YYYY)
+
+      if (daysSinceListing === 0) {
+        listingDaysText = `(day of listing Binance Alpha ${formattedListingDate})`;
+      } else if (daysSinceListing === 1) {
+        listingDaysText = `(1 day since Binance Alpha ${formattedListingDate})`;
+      } else if (daysSinceListing > 1) {
+        listingDaysText = `(${daysSinceListing} days since Binance Alpha ${formattedListingDate})`;
+      }
+    }
+
     // Format Binance Alpha listing date
     let binanceListingSection = '';
     let dexScreenerLink = null;
@@ -393,7 +432,7 @@ class TelegramNotifier {
     }
 
     const message = `
-${baseEmoji}${timeCount}x ${symbol.replace('/USDT', '')} - $${current.close?.toFixed(6)} - ⏰ ${new Date().toLocaleString('en-US', { timeZone: 'Asia/Bangkok', month: '2-digit', day: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false })} (UTC+7)
+${baseEmoji}${timeCount}x ${symbol.replace('/USDT', '')}${listingDaysText ? ' ' + listingDaysText : ''} - $${current.close?.toFixed(6)} - ⏰ ${new Date().toLocaleString('en-US', { timeZone: 'Asia/Bangkok', month: '2-digit', day: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false })} (UTC+7)
 📊 Volume (${this.getTimeframeLabel(this.timeframe)} Candles): ${formatVolume(previous.volumeUSDT)} - ${formatVolume(current.volumeUSDT)} (+${comparison.volumeChangePercentUSDT?.toFixed(2)}%)
 📈 Price Change:  $${previous.close?.toFixed(6)} - $${current.close?.toFixed(6)} (${comparison.priceChangePercent >= 0 ? '+' : ''}${comparison.priceChangePercent?.toFixed(2)}%)
 📊 ${technicalAnalysis}

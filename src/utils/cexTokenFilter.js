@@ -51,6 +51,10 @@ class CEXTokenFilter {
       gateSpot: false,
       gateFutures: false
     };
+
+    // Cache for expensive operations (isBinanceAlphaExclusive)
+    this.operationCache = new Map();
+    this.operationCacheDuration = 10 * 60 * 1000; // 10 minutes
   }
 
   /**
@@ -577,6 +581,16 @@ class CEXTokenFilter {
    */
   async isBinanceAlphaExclusive(symbol) {
     try {
+      // Check cache first
+      const cacheKey = `exclusive:${symbol}`;
+      const cached = this.operationCache.get(cacheKey);
+      const now = Date.now();
+
+      if (cached && (now - cached.timestamp < this.operationCacheDuration)) {
+        return cached.result;
+      }
+
+      // Not in cache - perform check
       const [isOnBinance, isOnUpbit, isOnBithumb] = await Promise.all([
         this.isTokenOnExchange(symbol, 'binance'),
         this.isTokenOnExchange(symbol, 'upbit'),
@@ -584,7 +598,24 @@ class CEXTokenFilter {
       ]);
 
       // Token must be on Binance Alpha AND NOT on Upbit or Bithumb
-      return isOnBinance && !isOnUpbit && !isOnBithumb;
+      const result = isOnBinance && !isOnUpbit && !isOnBithumb;
+
+      // Cache result
+      this.operationCache.set(cacheKey, {
+        result: result,
+        timestamp: now
+      });
+
+      // Clean old cache entries periodically
+      if (this.operationCache.size > 1000) {
+        for (const [key, value] of this.operationCache.entries()) {
+          if (now - value.timestamp > this.operationCacheDuration) {
+            this.operationCache.delete(key);
+          }
+        }
+      }
+
+      return result;
     } catch (error) {
       console.error(`[CEXTokenFilter] Error checking if ${symbol} is Binance Alpha exclusive: ${error.message}`);
       return false;

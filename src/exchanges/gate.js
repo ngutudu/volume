@@ -16,6 +16,8 @@ class GateTracker {
     this.timeframe = timeframe; // Configurable timeframe
     this.oiCache = new Map(); // Cache for OI to compare with previous values
     this.marketCapFetcher = cmcApiKey ? new MarketCapFetcher(cmcApiKey) : null;
+    this.futuresExistCache = new Map(); // Cache to track if futures exist for a symbol (avoid repeated failed API calls)
+    this.futuresCacheDuration = 3600000; // Cache for 1 hour (futures don't change frequently)
   }
 
   /**
@@ -25,8 +27,9 @@ class GateTracker {
    */
   async getM15Volume(symbol) {
     try {
-      // Fetch OHLCV data for configured timeframe (200 candles for full EMA/RSI/MACD analysis)
-      const ohlcv = await this.exchange.fetchOHLCV(symbol, this.timeframe, undefined, 200);
+      // Fetch OHLCV data for configured timeframe (50 candles - sufficient for RSI(14), EMA(9,21,50), MACD(12,26,9))
+      // 50 candles = enough for indicators + some history buffer
+      const ohlcv = await this.exchange.fetchOHLCV(symbol, this.timeframe, undefined, 50);
 
       if (!ohlcv || ohlcv.length < 2) {
         throw new Error(`Insufficient data available for ${symbol}`);
@@ -59,35 +62,69 @@ class GateTracker {
       let oiChange = null;
       let oiChangePercent = null;
 
-      try {
-        // Gate.io uses REST API for futures data
-        // Convert symbol format: BTC/USDT -> BTC_USDT
-        const gateSymbol = symbol.replace('/', '_');
-        const axios = require('axios');
+      // Check cache to see if futures exist for this symbol
+      const cacheKey = `futures:${symbol}`;
+      const cachedData = this.futuresExistCache.get(cacheKey);
+      const now = Date.now();
 
-        const contractRes = await axios.get(`https://api.gateio.ws/api/v4/futures/usdt/contracts/${gateSymbol}`);
+      if (cachedData && (now - cachedData.timestamp < this.futuresCacheDuration)) {
+        // Use cached result - if futures don't exist, skip API call
+        if (!cachedData.exists) {
+          // Skip API call - we know futures don't exist
+        } else {
+          // Futures exist - make API call
+          try {
+            const gateSymbol = symbol.replace('/', '_');
+            const axios = require('axios');
+            const contractRes = await axios.get(`https://api.gateio.ws/api/v4/futures/usdt/contracts/${gateSymbol}`);
 
-        if (contractRes && contractRes.data) {
-          // Gate.io uses 'position_size' for Open Interest (in contracts)
-          currentOI = contractRes.data.position_size ? parseFloat(contractRes.data.position_size) : null;
+            if (contractRes && contractRes.data) {
+              currentOI = contractRes.data.position_size ? parseFloat(contractRes.data.position_size) : null;
 
-          // Store current OI for next comparison and calculate change
-          if (currentOI) {
-            if (previousOI) {
-              oiChange = currentOI - previousOI;
-              oiChangePercent = previousOI > 0 ? ((oiChange / previousOI) * 100) : 0;
-              console.log(`[${this.name}] ${symbol} OI: Previous=${previousOI}, Current=${currentOI}, Change=${oiChangePercent.toFixed(2)}%`);
-            } else {
-              console.log(`[${this.name}] ${symbol} OI: Current=${currentOI} (first fetch, no previous data)`);
+              if (currentOI) {
+                if (previousOI) {
+                  oiChange = currentOI - previousOI;
+                  oiChangePercent = previousOI > 0 ? ((oiChange / previousOI) * 100) : 0;
+                  console.log(`[${this.name}] ${symbol} OI: Previous=${previousOI}, Current=${currentOI}, Change=${oiChangePercent.toFixed(2)}%`);
+                } else {
+                  console.log(`[${this.name}] ${symbol} OI: Current=${currentOI} (first fetch, no previous data)`);
+                }
+                this.oiCache.set(symbol, currentOI);
+              }
             }
-            this.oiCache.set(symbol, currentOI);
+          } catch (oiError) {
+            // Silently ignore errors for known futures
           }
         }
-      } catch (oiError) {
-        // Futures contract not available for this symbol
-        // Only log unexpected errors (not "not found" messages)
-        if (!oiError.message.includes('not found') && !oiError.response?.status === 404) {
-          console.log(`[${this.name}] ${symbol} - Futures data error: ${oiError.message}`);
+      } else {
+        // No cache or expired - make API call and cache result
+        try {
+          const gateSymbol = symbol.replace('/', '_');
+          const axios = require('axios');
+          const contractRes = await axios.get(`https://api.gateio.ws/api/v4/futures/usdt/contracts/${gateSymbol}`);
+
+          if (contractRes && contractRes.data) {
+            // Cache that futures exist
+            this.futuresExistCache.set(cacheKey, { exists: true, timestamp: now });
+
+            currentOI = contractRes.data.position_size ? parseFloat(contractRes.data.position_size) : null;
+
+            if (currentOI) {
+              if (previousOI) {
+                oiChange = currentOI - previousOI;
+                oiChangePercent = previousOI > 0 ? ((oiChange / previousOI) * 100) : 0;
+                console.log(`[${this.name}] ${symbol} OI: Previous=${previousOI}, Current=${currentOI}, Change=${oiChangePercent.toFixed(2)}%`);
+              } else {
+                console.log(`[${this.name}] ${symbol} OI: Current=${currentOI} (first fetch, no previous data)`);
+              }
+              this.oiCache.set(symbol, currentOI);
+            }
+          }
+        } catch (oiError) {
+          // Cache that futures don't exist (404 or not found)
+          if (oiError.response?.status === 404 || oiError.message.includes('not found')) {
+            this.futuresExistCache.set(cacheKey, { exists: false, timestamp: now });
+          }
         }
       }
 

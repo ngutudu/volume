@@ -36,9 +36,26 @@ class VolumeAggregator {
    */
   async getMultipleTokenVolumes(symbols) {
     const results = {};
+    const batchSize = 10; // Process 10 tokens in parallel
 
-    for (const symbol of symbols) {
-      results[symbol] = await this.getVolumeFromAllExchanges(symbol);
+    // Process symbols in batches
+    for (let i = 0; i < symbols.length; i += batchSize) {
+      const batch = symbols.slice(i, i + batchSize);
+
+      // Fetch batch in parallel
+      const batchPromises = batch.map(async symbol => {
+        return {
+          symbol,
+          data: await this.getVolumeFromAllExchanges(symbol)
+        };
+      });
+
+      const batchResults = await Promise.all(batchPromises);
+
+      // Store results
+      for (const { symbol, data } of batchResults) {
+        results[symbol] = data;
+      }
     }
 
     return results;
