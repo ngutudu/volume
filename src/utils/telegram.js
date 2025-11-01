@@ -340,12 +340,9 @@ class TelegramNotifier {
     // Track token appearance count for today (UTC+7 timezone)
     const timeCount = this.incrementTokenCount(symbol);
 
-    // Calculate days since Binance Alpha listing
-    let daysSinceListing = null;
+    // Format Binance Alpha listing date
     let listingDaysText = '';
     if (binanceAlphaInfo && binanceAlphaInfo.listingTime) {
-      daysSinceListing = this.getDaysSinceListing(binanceAlphaInfo.listingTime);
-
       // Format listing date as MM/DD/YYYY
       const listingDate = new Date(binanceAlphaInfo.listingTime);
       const formattedListingDate = listingDate.toLocaleString('en-US', {
@@ -355,13 +352,7 @@ class TelegramNotifier {
         year: 'numeric'
       }).split(',')[0]; // Get only date part (MM/DD/YYYY)
 
-      if (daysSinceListing === 0) {
-        listingDaysText = `(day of listing Binance Alpha ${formattedListingDate})`;
-      } else if (daysSinceListing === 1) {
-        listingDaysText = `(1 day since Binance Alpha ${formattedListingDate})`;
-      } else if (daysSinceListing > 1) {
-        listingDaysText = `(${daysSinceListing} days since Binance Alpha ${formattedListingDate})`;
-      }
+      listingDaysText = `(${formattedListingDate})`;
     }
 
     // Format Binance Alpha listing date
