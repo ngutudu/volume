@@ -6,6 +6,7 @@ class TelegramNotifier {
     this.config = config; // Store full config for access to volumeSpike settings
     this.cexFilter = config.cexFilter; // Store CEX filter instance
     this.timeframe = config.timeframe; // Store timeframe for dynamic labels
+    this.dailyTokenCount = new Map(); // Track token appearances per day (UTC+7)
 
     if (this.enabled) {
       this.bot = new TelegramBot(config.botToken, { polling: true });
@@ -16,6 +17,44 @@ class TelegramNotifier {
     } else {
       console.log('Telegram notifications disabled - missing botToken or chatId');
     }
+  }
+
+  /**
+   * Get current day key in UTC+7 timezone (format: YYYY-MM-DD)
+   * @returns {string} Day key
+   */
+  getCurrentDayKey() {
+    const now = new Date();
+    // Convert to UTC+7 (Asia/Bangkok timezone)
+    const utc7Date = new Date(now.toLocaleString('en-US', { timeZone: 'Asia/Bangkok' }));
+    const year = utc7Date.getFullYear();
+    const month = String(utc7Date.getMonth() + 1).padStart(2, '0');
+    const day = String(utc7Date.getDate()).padStart(2, '0');
+    return `${year}-${month}-${day}`;
+  }
+
+  /**
+   * Increment and get token appearance count for today
+   * @param {string} symbol - Token symbol
+   * @returns {number} Count of appearances today
+   */
+  incrementTokenCount(symbol) {
+    const dayKey = this.getCurrentDayKey();
+    const key = `${dayKey}:${symbol}`;
+
+    // Clean up old entries (keep only today's data)
+    for (const [mapKey, _] of this.dailyTokenCount.entries()) {
+      if (!mapKey.startsWith(dayKey)) {
+        this.dailyTokenCount.delete(mapKey);
+      }
+    }
+
+    // Increment counter
+    const currentCount = this.dailyTokenCount.get(key) || 0;
+    const newCount = currentCount + 1;
+    this.dailyTokenCount.set(key, newCount);
+
+    return newCount;
   }
 
   /**
@@ -283,8 +322,8 @@ class TelegramNotifier {
     const favoriteTag = isFavorite ? ' *[⭐ FAVORITE]*' : '';
     const exchangeTag = exchangeListings.length > 0 ? ` *[🟡 ${exchangeListings.join(', ')}]*` : '';
 
-    // TODO: Implement token appearance tracking in 24h
-    const timeCount = 1; // Placeholder - needs implementation for actual count
+    // Track token appearance count for today (UTC+7 timezone)
+    const timeCount = this.incrementTokenCount(symbol);
 
     // Format Binance Alpha listing date
     let binanceListingSection = '';
